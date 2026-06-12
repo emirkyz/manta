@@ -47,7 +47,7 @@ Version: 1.0.0
 
 # Path to your input CSV file (REQUIRED)
 INPUT_FILE = "/Users/emirkarayagiz/Work/radiology-topic-analysis/to_generate_from/heart_failure_with_pagerank_nmtf_bpe_34/heart_failure_with_pagerank_nmtf_bpe_34_temporal_topic_dist_quarter.csv"
-
+INPUT_FILE = "/Users/emirkarayagiz/Work/radiology-topic-analysis/to_generate_from/old/reha hoca year düzeltilmiş_fixed/heart_failure_nmtf_34_temporal_topic_dist_quarter.csv"
 # Output directory (set to None to use same directory as input file)
 OUTPUT_DIR = "../citiation_rank/forecast_deneme/forecast_deneme"  # or specify a path like "./output/"
 
@@ -56,7 +56,7 @@ FORECAST_PERIODS = 20  # Number of quarters to forecast (20 = 5 years)
 CONFIDENCE_INTERVAL = 0.95  # Confidence level (0.95 = 95%)
 
 # Validation/Backtesting mode
-VALIDATION_MODE = False  # Set to True to test model on last 5 years of known data
+VALIDATION_MODE = True  # Set to True to test model on last 5 years of known data
 VALIDATION_PERIODS = 20  # Number of quarters to hold out for validation (20 = 5 years)
 
 # Topic selection (set to None to forecast all topics, or list specific topics)
@@ -94,6 +94,7 @@ from prophet import Prophet
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 import matplotlib.colors as mcolors
+import matplotlib.lines as mlines
 import seaborn as sns
 
 # Optional: tqdm for progress bars
@@ -685,7 +686,8 @@ def create_static_plot(
     historical_df: pd.DataFrame,
     forecasts: Dict[str, Tuple[pd.DataFrame, Prophet]],
     output_path: Path,
-    logger: logging.Logger
+    logger: logging.Logger,
+    validation_data: pd.DataFrame = None
 ) -> None:
     """
     Generate static matplotlib visualization.
@@ -736,6 +738,16 @@ def create_static_plot(
             ax.fill_between(forecast_dates, forecast_lower, forecast_upper,
                            color=color, alpha=0.2)
 
+            # Actual values overlay (validation mode only)
+            if validation_data is not None and topic in validation_data.columns:
+                actual_values = validation_data[topic].values
+                n_pts = min(len(forecast_dates), len(actual_values))
+                actual_dates = np.concatenate([[all_dates[n_historical - 1]], forecast_dates[:n_pts]])
+                actual_vals = np.concatenate([[hist_values[-1]], actual_values[:n_pts]])
+                ax.plot(actual_dates, actual_vals,
+                       color=color, linewidth=2, linestyle='-',
+                       marker='o', markersize=4, alpha=0.9)
+
         # Vertical separator
         separator_date = all_dates[n_historical - 1]
         ax.axvline(x=separator_date, color='red', linestyle=':', linewidth=2,
@@ -744,10 +756,23 @@ def create_static_plot(
         # Formatting
         ax.set_xlabel('Quarter', fontsize=12)
         ax.set_ylabel('Topic Weight', fontsize=12)
-        ax.set_title('Temporal Topic Forecast (5 Years)', fontsize=14, fontweight='bold')
+        title = ('Temporal Topic Validation: Actual vs Predicted'
+                 if validation_data is not None
+                 else 'Temporal Topic Forecast (5 Years)')
+        ax.set_title(title, fontsize=14, fontweight='bold')
         ax.grid(alpha=0.3, linestyle='--')
-        ax.legend(bbox_to_anchor=(0.5, -0.08), loc='upper center',
-                 ncol=min(6, n_topics), fontsize=10)
+
+        # Build legend: one entry per topic + style legend if in validation mode
+        handles, labels = ax.get_legend_handles_labels()
+        if validation_data is not None:
+            proxy_actual = mlines.Line2D([], [], color='gray', linewidth=2,
+                                         linestyle='-', marker='o', markersize=4,
+                                         label='— Actual (solid)')
+            proxy_pred = mlines.Line2D([], [], color='gray', linewidth=2,
+                                       linestyle='--', label='-- Predicted (dashed)')
+            handles = handles + [proxy_actual, proxy_pred]
+        ax.legend(handles=handles, bbox_to_anchor=(0.5, -0.08), loc='upper center',
+                 ncol=min(6, len(handles)), fontsize=10)
 
         plt.tight_layout()
 
@@ -787,6 +812,16 @@ def create_static_plot(
             ax.fill_between(forecast_dates, forecast_lower, forecast_upper,
                            color=color, alpha=0.2)
 
+            # Actual values overlay (validation mode only)
+            if validation_data is not None and topic in validation_data.columns:
+                actual_values = validation_data[topic].values
+                n_pts = min(len(forecast_dates), len(actual_values))
+                actual_dates = np.concatenate([[all_dates[n_historical - 1]], forecast_dates[:n_pts]])
+                actual_vals = np.concatenate([[hist_values[-1]], actual_values[:n_pts]])
+                ax.plot(actual_dates, actual_vals,
+                       color=color, linewidth=1.5, linestyle='-',
+                       marker='o', markersize=3, alpha=0.9)
+
             # Separator
             separator_date = all_dates[n_historical - 1]
             ax.axvline(x=separator_date, color='red', linestyle=':', linewidth=1, alpha=0.5)
@@ -822,7 +857,8 @@ def create_individual_topic_plots(
     output_dir: Path,
     base_name: str,
     logger: logging.Logger,
-    validation_mode: bool = False
+    validation_mode: bool = False,
+    validation_data: pd.DataFrame = None
 ) -> List[Path]:
     """
     Generate individual PNG plots for each topic.
@@ -870,17 +906,31 @@ def create_individual_topic_plots(
         # Create figure
         fig, ax = plt.subplots(figsize=(14, 8))
 
+        is_validation = validation_data is not None and topic in validation_data.columns
+
         # Plot historical (solid line)
         ax.plot(hist_dates, hist_values,
                color=color, linewidth=2.5, label='Historical', alpha=0.9)
 
-        # Plot forecast (dashed line)
+        # Plot predicted line (dashed)
+        pred_label = 'Predicted' if is_validation else 'Forecast'
         ax.plot(forecast_dates, forecast_values,
-               color=color, linewidth=2.5, linestyle='--', label='Forecast', alpha=0.9)
+               color=color, linewidth=2.5, linestyle='--', label=pred_label, alpha=0.8)
 
         # Confidence interval (shaded region)
         ax.fill_between(forecast_dates, forecast_lower, forecast_upper,
                        color=color, alpha=0.25, label='95% CI')
+
+        # Actual values overlay (validation mode only)
+        if is_validation:
+            actual_values = validation_data[topic].values
+            n_pts = min(len(forecast_dates), len(actual_values))
+            # Prepend last historical point so the actual line connects to historical
+            actual_dates = np.concatenate([[all_dates[n_historical - 1]], forecast_dates[:n_pts]])
+            actual_vals = np.concatenate([[hist_values[-1]], actual_values[:n_pts]])
+            ax.plot(actual_dates, actual_vals,
+                   color=color, linewidth=2.5, linestyle='-',
+                   marker='o', markersize=5, label='Actual', alpha=0.9)
 
         # Vertical separator
         separator_date = all_dates[n_historical - 1]
@@ -890,7 +940,9 @@ def create_individual_topic_plots(
         # Formatting
         ax.set_xlabel('Quarter', fontsize=12)
         ax.set_ylabel('Topic Weight', fontsize=12)
-        ax.set_title(f'{topic} - Temporal Forecast', fontsize=14, fontweight='bold')
+        title = (f'{topic} - Validation: Actual vs Predicted'
+                 if is_validation else f'{topic} - Temporal Forecast')
+        ax.set_title(title, fontsize=14, fontweight='bold')
         ax.grid(alpha=0.3, linestyle='--')
         ax.legend(loc='best', fontsize=10)
 
@@ -1615,14 +1667,16 @@ def main():
         if not config.no_plot:
             suffix = "_validation" if config.validation_mode else "_forecast"
             plot_path = output_dir / f"{base_name}{suffix}.png"
-            create_static_plot(df_for_forecast, forecasts, plot_path, logger)
+            create_static_plot(df_for_forecast, forecasts, plot_path, logger,
+                               validation_data=validation_data if config.validation_mode else None)
             output_files.append(plot_path)
 
         # Individual topic plots
         if not config.no_individual_plots:
             individual_files = create_individual_topic_plots(
                 df_for_forecast, forecasts, output_dir, base_name, logger,
-                validation_mode=config.validation_mode
+                validation_mode=config.validation_mode,
+                validation_data=validation_data if config.validation_mode else None
             )
             output_files.extend(individual_files)
 
