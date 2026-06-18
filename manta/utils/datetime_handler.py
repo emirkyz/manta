@@ -172,7 +172,7 @@ class DatetimeDetector:
         else:
             # Non-numeric: try datetime parsing
             try:
-                parsed = pd.to_datetime(sample, errors="coerce")
+                parsed = pd.to_datetime(sample, errors="coerce",format="mixed")
                 success_rate = parsed.notna().sum() / len(sample)
                 score += success_rate * 0.5
             except Exception:

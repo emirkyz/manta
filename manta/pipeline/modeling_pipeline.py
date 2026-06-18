@@ -173,7 +173,6 @@ class ModelingPipeline:
         except Exception as e:
             _console.print_status(f"Silhouette calculation skipped: {e}", "warning")
 
-        # Save coherence results to JSON (includes relevance top words and silhouette)
         if table_output_dir and table_name:
             output_path = Path(table_output_dir)
             output_path.mkdir(parents=True, exist_ok=True)
@@ -181,94 +180,5 @@ class ModelingPipeline:
             with open(coherence_file, "w", encoding="utf-8") as f:
                 json.dump(coherence_scores, f, indent=4, ensure_ascii=False)
             _console.print_debug(f"Coherence scores saved to: {coherence_file}", tag="COHERENCE")
-
-        if False:
-            # Calculate topic similarity using hybrid weighted TF-IDF
-            _console.print_status("Computing topic similarity scores...", "processing")
-
-            try:
-                # Create vocabulary dict if it's a list
-                if isinstance(vocab, list):
-                    vocab_dict = {word: idx for idx, word in enumerate(vocab)}
-                else:
-                    vocab_dict = vocab
-
-                # Get topic names from word_result
-                topic_names = list(word_result.keys())
-
-                # Initialize similarity scorer
-                similarity_scorer = HybridTFIDFTopicSimilarity(
-                    H_matrix=nmf_output["H"],
-                    vocabulary=vocab_dict,
-                    tfidf_matrix=tdm,  # Use the TF-IDF matrix to compute IDF values
-                    topic_names=topic_names
-                )
-
-                # Compute weighted TF-IDF vectors and similarity matrix
-                similarity_scorer.create_weighted_tfidf_vectors(
-                    top_n_words=100,  # Focus on top 100 words per topic
-                    normalize=True
-                )
-
-                similarity_matrix = similarity_scorer.compute_similarity_matrix(
-                    method='cosine'
-                )
-
-                # Get summary statistics
-                similarity_stats = similarity_scorer.get_summary_statistics()
-
-                # Find redundant topics
-                redundant_pairs = similarity_scorer.find_redundant_topics(
-                    threshold=0.8
-                )
-
-                # Get merge suggestions
-                merge_suggestions = similarity_scorer.suggest_topic_merging(
-                    threshold=0.8,
-                    method='hierarchical'
-                )
-
-                # Save results to JSON
-                similarity_results = {
-                    'n_topics': int(similarity_scorer.n_topics),
-                    'topic_names': topic_names,
-                    'similarity_matrix': similarity_matrix.tolist(),
-                    'summary_statistics': similarity_stats,
-                    'redundant_pairs': redundant_pairs,
-                    'merge_suggestions': merge_suggestions
-                }
-
-                output_file = Path(table_output_dir) / f"{table_name}_topic_similarity.json"
-                with open(output_file, 'w', encoding='utf-8') as f:
-                    json.dump(similarity_results, f, indent=2, ensure_ascii=False)
-
-                _console.print_status(f"Topic similarity results saved to: {output_file}", "success")
-
-                # Generate visualizations
-                _console.print_status("Generating topic similarity visualizations...", "processing")
-
-                viz_paths = plot_combined_similarity_analysis(
-                    similarity_matrix=similarity_matrix,
-                    topic_names=topic_names,
-                    output_dir=str(table_output_dir),
-                    dataset_name=table_name,
-                    threshold=0.5,
-                    create_network=True,
-                    create_dendrogram=True,
-                    create_distribution=True
-                )
-
-                _console.print_status("Topic similarity analysis completed!", "success")
-
-            except Exception as e:
-                _console.print_warning(f"Could not compute topic similarity: {str(e)}", tag="SIMILARITY")
-
-        # Calculate reconstruction error
-
-        # X_reconstructed = nmf_output["W"] @ nmf_output["H"]
-        # frobenius_norm = np.linalg.norm(tdm - X_reconstructed, 'fro')
-
-        #A,L  = build_correlation_graph(nmf_output["W"])
-
 
         return topic_word_scores, topic_doc_scores, coherence_scores, nmf_output, word_result

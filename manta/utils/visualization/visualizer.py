@@ -140,6 +140,7 @@ def create_visualization(nmf_output, sozluk, table_output_dir, table_name, optio
         # Determine time grouping: user override > auto-suggestion
         from manta.utils.datetime_handler import DatetimeDetector as _DtDetector
         user_grouping = options.get('time_grouping')
+        #user_grouping = "year"
         if user_grouping:
             time_grouping = user_grouping
         else:
@@ -174,7 +175,8 @@ def create_visualization(nmf_output, sozluk, table_output_dir, table_name, optio
                 min_score=0.0,
                 use_mm_yyyy_format=options.get('datetime_is_combined_year_month', False)
             )
-            
+
+            options["gen_line_html"] = True  # Set this to True to generate interactive line graph HTML output
             if options.get("gen_line_html",False):
                 from .create_interactive_temporal import generate_temporal_line_graph
                 generate_temporal_line_graph(

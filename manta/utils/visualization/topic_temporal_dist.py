@@ -824,7 +824,8 @@ def gen_normalized_temporal_topic_dist(
 
     # Build period labels matching gen_temporal_topic_dist logic
     if time_grouping == 'year':
-        periods = datetime_series.dt.year.astype(str)
+        # Keep years as integers to match gen_temporal_topic_dist year index dtype.
+        periods = datetime_series.dt.year
     elif time_grouping == 'quarter':
         periods = datetime_series.dt.to_period('Q').astype(str)
     elif time_grouping == 'month':
@@ -835,7 +836,23 @@ def gen_normalized_temporal_topic_dist(
         raise ValueError(f"Invalid time_grouping: {time_grouping}")
 
     article_counts = periods.value_counts().rename('article_count')
-    counts_aligned = article_counts.reindex(temporal_dist.index, fill_value=1)
+    counts_aligned = article_counts.reindex(temporal_dist.index)
+
+    # Fallback for potential dtype/index mismatches (e.g., int vs str period labels).
+    if counts_aligned.isna().all():
+        article_counts_str = article_counts.copy()
+        article_counts_str.index = article_counts_str.index.astype(str)
+        counts_aligned = article_counts_str.reindex(temporal_dist.index.astype(str))
+        counts_aligned.index = temporal_dist.index
+
+    if counts_aligned.isna().any():
+        missing = int(counts_aligned.isna().sum())
+        print(
+            f"Warning: {missing} period(s) missing article counts during normalization; "
+            "using 1 to avoid division errors."
+        )
+        counts_aligned = counts_aligned.fillna(1)
+
     normalized = temporal_dist.div(counts_aligned, axis=0)
 
     output_dir_path = Path(output_dir)
@@ -875,6 +892,9 @@ def gen_normalized_temporal_topic_dist(
 
 
 if __name__ == "__main__":
-    CSV ="/Users/emirkarayagiz/Downloads/nutrition_data_nmtf_bpe_26/nutrition_data_nmtf_bpe_26_temporal_topic_dist_quarter.csv"
-    paths = gen_temporal_plots_from_csv(CSV, plot_types=["stacked_area", "line"])
+    from .create_interactive_temporal import generate_temporal_line_graph
+
+    CSV ="/Users/emirkarayagiz/Work/radiology-topic-analysis/to_generate_from/old/reha hoca year düzeltilmiş_fixed/heart_failure_nmtf_34_temporal_topic_dist_quarter.csv"
+    paths = gen_temporal_plots_from_csv(CSV, plot_types=["line"])
+    interactive = generate_temporal_line_graph()
     print(f"\n{len(paths)} plot(s) generated.")
