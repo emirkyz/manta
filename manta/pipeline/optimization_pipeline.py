@@ -148,7 +148,7 @@ class OptimizationPipeline:
             gc.collect()
 
         # Find optimal (highest coherence)
-        optimal_idx = int(np.argmax(coherence_scores))
+        optimal_idx = OptimizationPipeline._select_optimal_index(coherence_scores)
         optimal_topic_count = topic_counts[optimal_idx]
         optimal_coherence = coherence_scores[optimal_idx]
 
@@ -221,6 +221,18 @@ class OptimizationPipeline:
         )
 
         return coherence_results["c_v_average"]
+
+    @staticmethod
+    def _select_optimal_index(coherence_scores: List[float]) -> int:
+        """Index of the highest coherence, ignoring NaN.
+
+        np.argmax returns the position of the first NaN, which would make a
+        failed candidate the optimum.
+        """
+        scores = np.asarray(coherence_scores, dtype=float)
+        if scores.size == 0 or np.all(np.isnan(scores)):
+            raise ValueError("No valid coherence scores; every candidate topic count returned NaN.")
+        return int(np.nanargmax(scores))
 
     @staticmethod
     def _detect_elbow(

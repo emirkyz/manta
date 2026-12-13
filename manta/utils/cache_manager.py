@@ -15,6 +15,22 @@ from ..utils.console.console_manager import ConsoleManager
 CHUNK_SIZE = 10000
 
 
+# Version 5: TF-IDF fixes (real term counts, nonnegative Turkish IDF, empty-row handling).
+# Version 6: full-precision timestamps; missing journal/affiliation stored as missing.
+# Older caches are rejected and rebuilt.
+CACHE_FORMAT_VERSION = 6
+
+
+def _metadata_to_text(value) -> str:
+    """Serialize one journal/affiliation value; missing values become "".
+
+    str(np.nan) is "nan", which reloaded as a journal named "nan".
+    """
+    if value is None or (not isinstance(value, str) and pd.isna(value)):
+        return ""
+    return str(value)
+
+
 class CacheManager:
     """Manages loading and saving of preprocessed data and model components.
 
@@ -139,16 +155,13 @@ class CacheManager:
             fmt = DatetimeDetector.infer_format(datetime_series)
             datetime_series = DatetimeDetector.convert_to_datetime(datetime_series, fmt)
 
-        if hasattr(datetime_series, 'dt'):
-            return {
-                'year': datetime_series.dt.year.values,
-                'month': datetime_series.dt.month.values
-            }
-        else:
-            return {
-                'year': datetime_series.year.values,
-                'month': datetime_series.month.values
-            }
+        # Store full-precision timestamps as int64 nanoseconds. NaT becomes
+        # the int64 minimum and reloads as NaT. Year and month alone lost the
+        # day, so every date reloaded as the 1st of its month.
+        values = pd.Series(datetime_series)
+        if getattr(values.dt, 'tz', None) is not None:
+            values = values.dt.tz_convert(None)
+        return {'ns': values.to_numpy(dtype='datetime64[ns]').view('int64')}
 
     @staticmethod
     def _deserialize_datetime(datetime_data) -> pd.Series:
@@ -163,7 +176,12 @@ class CacheManager:
         Returns:
             Pandas Series with properly typed datetime values
         """
-        # New format: dictionary with year and month arrays
+        # Current format: int64 nanoseconds, NaT stored as the int64 minimum
+        if hasattr(datetime_data, 'keys') and 'ns' in datetime_data:
+            ns = np.asarray(datetime_data['ns'], dtype='int64')
+            return pd.Series(ns.view('datetime64[ns]'))
+
+        # Older format: dictionary with year and month arrays
         if isinstance(datetime_data, dict) or (hasattr(datetime_data, 'keys') and 'year' in datetime_data):
             year = datetime_data['year']
             month = datetime_data['month']
@@ -258,8 +276,7 @@ class CacheManager:
             if data.datetime_series is not None:
                 datetime_dict = CacheManager._serialize_datetime(data.datetime_series)
                 dt_grp = f.create_group('datetime')
-                dt_grp.create_dataset('year', data=datetime_dict['year'], compression='gzip')
-                dt_grp.create_dataset('month', data=datetime_dict['month'], compression='gzip')
+                dt_grp.create_dataset('ns', data=datetime_dict['ns'], compression='gzip')
 
             # Save pagerank weights if present
             if data.pagerank_weights is not None and len(data.pagerank_weights) > 0:
@@ -271,18 +288,18 @@ class CacheManager:
 
             # Save journal series if present
             if data.journal_series is not None and len(data.journal_series) > 0:
-                journal_values = [str(v) if v is not None else "" for v in data.journal_series]
+                journal_values = [_metadata_to_text(v) for v in data.journal_series]
                 f.create_dataset('journal_series', data=journal_values, dtype=dt, compression='gzip')
 
             # Save affiliation series if present
             if data.affiliation_series is not None and len(data.affiliation_series) > 0:
-                affil_values = [str(v) if v is not None else "" for v in data.affiliation_series]
+                affil_values = [_metadata_to_text(v) for v in data.affiliation_series]
                 f.create_dataset('affiliation_series', data=affil_values, dtype=dt, compression='gzip')
 
             # Save metadata scalars as attributes
             meta_grp = f.create_group('metadata')
             meta_grp.attrs['datetime_is_combined'] = data.datetime_is_combined
-            meta_grp.attrs['format_version'] = 4  # Incremented for journal/affiliation series support
+            meta_grp.attrs['format_version'] = CACHE_FORMAT_VERSION
 
     @staticmethod
     def _load_from_hdf5(
@@ -303,10 +320,10 @@ class CacheManager:
         with h5py.File(str(path), 'r') as f:
             # Check format version and warn if outdated
             saved_version = f['metadata'].attrs.get('format_version', 1) if 'metadata' in f else 1
-            if saved_version < 4:
-                print(
-                    f"[CACHE] Cache format version {saved_version} predates journal/affiliation support (version 4). "
-                    f"Delete the cache file to regenerate with journal/affiliation distributions."
+            if saved_version < CACHE_FORMAT_VERSION:
+                raise ValueError(
+                    f"Cache format version {saved_version} was written with an older TF-IDF weighting or lossy metadata "
+                    f"(current version {CACHE_FORMAT_VERSION}). Reprocessing required."
                 )
 
             # Load vocab
@@ -334,11 +351,7 @@ class CacheManager:
             datetime_series = None
             datetime_is_combined = False
             if 'datetime' in f:
-                datetime_dict = {
-                    'year': f['datetime/year'][:],
-                    'month': f['datetime/month'][:]
-                }
-                datetime_series = CacheManager._deserialize_datetime(datetime_dict)
+                datetime_series = CacheManager._deserialize_datetime({'ns': f['datetime/ns'][:]})
                 datetime_is_combined = f['metadata'].attrs.get('datetime_is_combined', False)
 
             # Load pagerank weights if present
@@ -350,13 +363,13 @@ class CacheManager:
             journal_series = None
             if 'journal_series' in f:
                 raw = [v.decode('utf-8') if isinstance(v, bytes) else v for v in f['journal_series'][:]]
-                journal_series = pd.Series(raw)
+                journal_series = pd.Series(raw, dtype=object).replace("", np.nan)
 
             # Load affiliation series if present
             affiliation_series = None
             if 'affiliation_series' in f:
                 raw = [v.decode('utf-8') if isinstance(v, bytes) else v for v in f['affiliation_series'][:]]
-                affiliation_series = pd.Series(raw)
+                affiliation_series = pd.Series(raw, dtype=object).replace("", np.nan)
 
         if console:
             console.print_status("Loaded pre-processed data (HDF5 format).", "success")

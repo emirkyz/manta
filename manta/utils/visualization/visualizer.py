@@ -13,9 +13,9 @@ def create_visualization(nmf_output, sozluk, table_output_dir, table_name, optio
     # Normalize S matrix if present (for NMTF)
     if "S" in nmf_output and nmf_output["S"] is not None:
         logger.info("Normalizing S matrix for visualizations (L1 column normalization)")
-        # Store both versions in nmf_output
-        nmf_output["S_original"] = nmf_output["S"]
-        nmf_output["S"] = _normalize_s_matrix_columns(nmf_output["S"])
+        # Plot from a local copy. The caller saves nmf_output as the model after
+        # this returns, so replacing its S here would corrupt W @ S @ H on disk.
+        nmf_output = {**nmf_output, "S": _normalize_s_matrix_columns(nmf_output["S"])}
         logger.info("S matrix normalized - visualizations will use normalized version")
 
     # generate topic distribution plot
@@ -146,7 +146,7 @@ def create_visualization(nmf_output, sozluk, table_output_dir, table_name, optio
         else:
             datetime_info = options.get('_datetime_info')
             time_grouping = _DtDetector.suggest_time_grouping(datetime_info, datetime_series)
-
+        time_grouping = "quarter"
         try:
 
             fig, temporal_df = gen_temporal_topic_dist(

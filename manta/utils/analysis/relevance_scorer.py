@@ -263,6 +263,12 @@ def get_topic_top_terms(h_matrix: np.ndarray,
 
         n_topics = w_matrix.shape[1] if w_matrix is not None else s_matrix.shape[1]
 
+        # Overall term frequency from the full model W @ S @ H: document topic i
+        # has word distribution (S @ H)[i]. Computing it later from H alone would
+        # pair W column i with H row i and ignore how S links them.
+        if term_frequency is None and w_matrix is not None:
+            term_frequency = (w_matrix.sum(axis=0)[:, None] * (s_matrix @ h_matrix)).sum(axis=0)
+
         for topic_idx in range(n_topics):
             # Find best word-cluster (H row j) for this doc-cluster (W column i)
             word_cluster_idx = _get_word_cluster_for_doc_cluster(s_matrix, topic_idx)

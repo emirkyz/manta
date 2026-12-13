@@ -67,10 +67,11 @@ def test_no_series_loads_as_none(tmp_path):
     assert loaded.affiliation_series is None
 
 
-def test_format_version_is_4(tmp_path):
+def test_format_version_is_current(tmp_path):
     import h5py
+    from manta.utils.cache_manager import CACHE_FORMAT_VERSION
     paths = _make_paths(tmp_path)
     data = _make_cached_data()
     CacheManager.save_cached_data(paths, data)
     with h5py.File(str(paths.metadata_file), "r") as f:
-        assert f["metadata"].attrs["format_version"] == 4
+        assert f["metadata"].attrs["format_version"] == CACHE_FORMAT_VERSION >= 5

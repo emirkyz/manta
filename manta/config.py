@@ -47,6 +47,11 @@ class TopicAnalysisConfig:
     keep_numbers: bool = False  # Preserve numbers for BPE merging
     filter_standalone_numbers: bool = True  # Filter unmerged numbers after BPE
     use_pmi: bool = True  # Use PMI scoring for BPE when keep_numbers is True
+    # Vocabulary pruning (English). None keeps every term, preserving earlier behaviour.
+    min_df: Optional[float] = None  # Min document frequency: int = documents, float in (0,1) = proportion
+    max_df: Optional[float] = None  # Max document frequency, same units as min_df
+    extra_stopword_languages: Optional[List[str]] = None  # NLTK languages to drop alongside English
+    custom_stopwords: Optional[List[str]] = None  # Corpus-specific terms to drop
     save_to_db: bool = False
     data_filter_options: DataFilterOptions = field(default_factory=DataFilterOptions)
     output_name: Optional[str] = None
@@ -152,6 +157,10 @@ class TopicAnalysisConfig:
             "keep_numbers": self.keep_numbers,
             "filter_standalone_numbers": self.filter_standalone_numbers,
             "use_pmi": self.use_pmi,
+            "min_df": self.min_df,
+            "max_df": self.max_df,
+            "extra_stopword_languages": self.extra_stopword_languages,
+            "custom_stopwords": self.custom_stopwords,
             "gen_cloud": self.generate_wordclouds,
             "save_excel": self.export_excel,
             "gen_topic_distribution": self.topic_distribution,
@@ -325,6 +334,10 @@ def create_config_from_params(
     keep_numbers: bool = False,
     filter_standalone_numbers: bool = True,
     use_pmi: bool = True,
+    min_df: Optional[float] = None,
+    max_df: Optional[float] = None,
+    extra_stopword_languages: Optional[List[str]] = None,
+    custom_stopwords: Optional[List[str]] = None,
     generate_wordclouds: bool = True,
     export_excel: bool = True,
     topic_distribution: bool = True,
@@ -371,6 +384,10 @@ def create_config_from_params(
         keep_numbers=keep_numbers,
         filter_standalone_numbers=filter_standalone_numbers,
         use_pmi=use_pmi,
+        min_df=min_df,
+        max_df=max_df,
+        extra_stopword_languages=extra_stopword_languages,
+        custom_stopwords=custom_stopwords,
         save_to_db=save_to_db,
         data_filter_options=dfo,
         output_name=output_name,

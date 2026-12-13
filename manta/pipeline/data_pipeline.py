@@ -248,12 +248,22 @@ class DataPipeline:
                 f"Column '{desired_columns}' not found in data. Available columns: {available_columns}"
             )
 
-        # Check for PageRank column to use for TF-IDF weighting
+        # Check for PageRank column to use for TF-IDF weighting (case-insensitive match)
         pagerank_col = options.get("pagerank_column")
-        has_pagerank = pagerank_col and pagerank_col in df.columns
         if pagerank_col and pagerank_col not in df.columns:
+            # Try case-insensitive match (e.g. "pagerank" matches "PageRank")
+            col_map = {c.lower(): c for c in df.columns}
+            actual = col_map.get(pagerank_col.lower())
+            if actual:
+                pagerank_col = actual
+                options["pagerank_column"] = actual
+                _console.print_debug(
+                    f"PageRank column matched case-insensitively: '{actual}'", tag="PAGERANK"
+                )
+        has_pagerank = pagerank_col and pagerank_col in df.columns
+        if options.get("pagerank_column") and not has_pagerank:
             _console.print_warning(
-                f"PageRank column '{pagerank_col}' not found in data. Skipping PageRank weighting.",
+                f"PageRank column '{options['pagerank_column']}' not found in data. Skipping PageRank weighting.",
                 tag="PAGERANK"
             )
             options["pagerank_column"] = None
@@ -323,29 +333,35 @@ class DataPipeline:
             df = df[cols_to_keep]
 
         # Remove duplicates and null values
+        # Metadata columns (journal, affiliation) are kept in the df for row alignment with W,
+        # but must NOT gate filtering — articles missing a journal value should still be analysed.
+        # Scope both operations to the non-metadata columns only.
+        filter_subset = [c for c in df.columns if c not in resolved_metadata_cols]
+
         initial_count = len(df)
         _console.print_debug(f"Starting with {initial_count} rows", tag="PREPROCESSING")
 
-        # Check for null values before removing
-        null_counts = df.isnull().sum()
-        rows_with_nulls = df.isnull().any(axis=1).sum()
+        # Check for null values before removing (scoped to filter_subset so metadata nulls
+        # don't inflate the reported count of rows that will actually be dropped)
+        null_counts = df[filter_subset].isnull().sum()
+        rows_with_nulls = df[filter_subset].isnull().any(axis=1).sum()
         if rows_with_nulls > 0:
             _console.print_debug(f"Found {rows_with_nulls} rows with null values", tag="NULL CHECK")
             for col, count in null_counts[null_counts > 0].items():
                 _console.print_debug(f"  Column '{col}': {count} null values", tag="NULL CHECK")
 
-        # Remove duplicates
+        # Remove duplicates (metadata columns excluded from the duplicate key)
         before_dedup = len(df)
-        df = df.drop_duplicates()
+        df = df.drop_duplicates(subset=filter_subset)
         after_dedup = len(df)
         duplicates_removed = before_dedup - after_dedup
         if duplicates_removed > 0:
             _console.print_debug(f"Removed {duplicates_removed} duplicate rows", tag="DUPLICATE REMOVAL")
             _console.print_debug(f"  Before: {before_dedup}, After: {after_dedup}", tag="DUPLICATE REMOVAL")
 
-        # Remove null values
+        # Remove null values (metadata columns excluded — missing journal/affiliation is OK)
         before_dropna = len(df)
-        df = df.dropna()
+        df = df.dropna(subset=filter_subset)
         after_dropna = len(df)
         nulls_removed = before_dropna - after_dropna
         if nulls_removed > 0:

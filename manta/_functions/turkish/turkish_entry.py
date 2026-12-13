@@ -9,12 +9,13 @@ from .turkish_text_encoder import counterize_turkish
 from ..tfidf import tf_idf_turkish
 from ..common_language.ngram_bpe import WordPairBPE
 from ..common_language.ngram_tokenizer_wrapper import NgramTokenizerWrapper
+from ..common_language.ngram_utils import calculate_auto_ngram_count
 from ...utils.console.console_manager import ConsoleManager, get_console
 
 
 def process_turkish_file(df, desired_columns: str, tokenizer=None, tokenizer_type=None, emoji_map=None,
-                        enable_ngram_bpe=False, ngram_vocab_limit=10000, min_pair_frequency=2, pagerank_weights=None,
-                        console: Optional[ConsoleManager] = None):
+                        n_gram_discover_count=None, min_pair_frequency=2, pagerank_weights=None,
+                        ngram_auto_k=0.5, console: Optional[ConsoleManager] = None):
     """
     Process Turkish text data for topic modeling using NMF.
 
@@ -29,11 +30,13 @@ def process_turkish_file(df, desired_columns: str, tokenizer=None, tokenizer_typ
                              will be initialized based on tokenizer_type
         tokenizer_type (str, optional): Type of tokenizer to use. Options: "bpe" or "wordpiece"
         emoji_map (EmojiMap, optional): Emoji mapping instance for emoji processing
-        enable_ngram_bpe (bool): Whether to apply n-gram BPE on top of existing tokenization
-        ngram_vocab_limit (int): Maximum vocabulary size for n-gram BPE
+        n_gram_discover_count: Number of token-pair n-grams to discover, "auto" for automatic,
+                              or None to disable n-gram BPE entirely
         min_pair_frequency (int): Minimum frequency threshold for pair merging
         pagerank_weights (numpy.ndarray, optional): Per-document weights for TF-IDF boosting.
             Array of shape (N,) with weights typically in range [1, 2].
+        ngram_auto_k (float): Scaling constant for auto n-gram count formula (default: 0.5).
+                             Only used when n_gram_discover_count is "auto".
         console (ConsoleManager, optional): Console manager for output. If None, uses global console.
 
     Returns:
@@ -79,18 +82,25 @@ def process_turkish_file(df, desired_columns: str, tokenizer=None, tokenizer_typ
 
     # Train the tokenizer
     tokenizer = train_tokenizer(tokenizer, text_array, tokenizer_type=tokenizer_type)
-    vocabulary = list(tokenizer.get_vocab().keys())
-
+    vocab_dict = tokenizer.get_vocab()
+    vocabulary = [tok for tok, _ in sorted(vocab_dict.items(), key=lambda kv: kv[1])]
     # sayısallaştır (counterize)
     counterized_data = counterize_turkish(text_array, tokenizer)
 
     # Apply n-gram BPE on token IDs if enabled
-    if enable_ngram_bpe:
-        _console.print_debug(f"Applying token-level n-gram BPE with vocab limit: {ngram_vocab_limit}", tag="N-GRAM BPE")
+    if n_gram_discover_count is not None:
+        # Calculate auto n-gram count if requested
+        if n_gram_discover_count == "auto":
+            n_gram_discover_count = calculate_auto_ngram_count(len(vocabulary), k=ngram_auto_k)
+            _console.print_debug(f"Calculated {n_gram_discover_count} n-grams to discover "
+                  f"(vocab_size={len(vocabulary)}, k={ngram_auto_k})", tag="AUTO N-GRAM")
+
+        target_vocab_size = len(vocabulary) + n_gram_discover_count
+        _console.print_debug(f"Applying token-level n-gram BPE with vocab limit: {target_vocab_size}", tag="N-GRAM BPE")
         bpe_start_time = time.time()
 
         # Initialize and train BPE encoder on token IDs
-        ngram_bpe = WordPairBPE(vocab_limit=ngram_vocab_limit, min_pair_frequency=min_pair_frequency,
+        ngram_bpe = WordPairBPE(vocab_limit=target_vocab_size, min_pair_frequency=min_pair_frequency,
                                 verbose=False, console=_console)
         counterized_data = ngram_bpe.fit_optimized(counterized_data, len(vocabulary), vocabulary)
 
@@ -104,26 +114,14 @@ def process_turkish_file(df, desired_columns: str, tokenizer=None, tokenizer_typ
         extended_vocabulary = vocabulary[:]  # Copy original vocabulary
         for i in range(len(vocabulary), ngram_bpe.current_vocab_size):
             if i in ngram_bpe.id_to_pair:
-                # Reconstruct token pair meaning
-                token1_id, token2_id = ngram_bpe.id_to_pair[i]
-                if token1_id < len(vocabulary) and token2_id < len(vocabulary):
-                    token_pair_meaning = f"{vocabulary[token1_id]}+{vocabulary[token2_id]}"
-                else:
-                    token_pair_meaning = ngram_bpe.reconstruct_ngram_meaning(i, vocabulary)
-                extended_vocabulary.append(token_pair_meaning)
+                extended_vocabulary.append(
+                    ngram_bpe.reconstruct_ngram_meaning(i, vocabulary)
+                )
             else:
                 extended_vocabulary.append(f"TOKEN_NGRAM_{i}")
 
         vocabulary = extended_vocabulary
         _console.print_debug(f"Final vocabulary size: {len(vocabulary)}", tag="N-GRAM BPE")
-
-        # Reconstruct text_array to reflect n-gram merges for coherence calculation
-        text_array = [
-            " ".join([vocabulary[token_id] if token_id < len(vocabulary) else f"UNK_{token_id}"
-                      for token_id in doc])
-            for doc in counterized_data
-        ]
-        _console.print_debug("Text array reconstructed with n-gram tokens for coherence calculation", tag="N-GRAM")
 
         # Create wrapped tokenizer that supports n-gram tokens
         wrapped_tokenizer = NgramTokenizerWrapper(
@@ -134,6 +132,15 @@ def process_turkish_file(df, desired_columns: str, tokenizer=None, tokenizer_typ
 
         _console.print_debug("Created n-gram aware tokenizer wrapper", tag="N-GRAM BPE")
         tokenizer = wrapped_tokenizer
+
+    # Coherence tokenizes text_array on whitespace, so rebuild it from the exact
+    # token sequence counted into the TF-IDF matrix (subwords, plus n-grams if
+    # merged). The original text is kept separately for display.
+    text_array = [
+        " ".join([vocabulary[token_id] if token_id < len(vocabulary) else f"UNK_{token_id}"
+                  for token_id in doc])
+        for doc in counterized_data
+    ]
 
     tdm = tf_idf_turkish(counterized_data, tokenizer, pagerank_weights=pagerank_weights)
 

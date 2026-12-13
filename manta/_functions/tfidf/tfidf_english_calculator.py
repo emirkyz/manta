@@ -86,27 +86,29 @@ def tf_idf_english(
             values = [b[1] for b in temporary]
             matris[i, columns] = values
 
-        # Calculate document frequency (DF)
-        input_matrix = matris.tocsc(copy=True)
-        input_matrix.data = np.ones_like(input_matrix.data)
-        df = np.add.reduceat(input_matrix.data, input_matrix.indptr[:-1])
+        # Term counts. TF weighting and BM25 both need the real counts; an
+        # earlier version binarised this matrix and so discarded term frequency.
+        counts = matris.tocsc(copy=True)
+        # Column nnz of the CSC count matrix is the document frequency. Unlike
+        # np.add.reduceat, this is 0 for unused terms and never indexes past the end.
+        df = np.diff(counts.indptr)
 
         if use_bm25:
             # Use BM25 scoring
-            tf_idf = bm25_generator(input_matrix, df, N, k1, b)
+            tf_idf = bm25_generator(counts, df, document_count, k1, b)
         else:
             # Use traditional TF-IDF scoring with modular functions
-            idf = idf_t(df, N)
-            tf_idf = tf_l(input_matrix).multiply(idf).tocsr()
+            # Unused terms have df=0 but no entries; clamp to avoid a divide-by-zero warning.
+            idf = idf_t(np.maximum(df, 1), document_count)
+            tf_idf = tf_l(counts).multiply(idf).tocsr()
             tf_idf.eliminate_zeros()
 
             # TODO: Cosinus normalization might be better.
 
             # Apply pivoted normalization if enabled
             if use_pivoted_norm:
-                matris = matris.tocsr()
-                # Calculate document lengths (number of terms in each document)
-                doc_lengths = np.add.reduceat(matris.data, matris.indptr[:-1])
+                # Document lengths (term occurrences per document); 0 for empty documents
+                doc_lengths = np.asarray(counts.sum(axis=1)).ravel()
                 avg_doc_length = np.mean(doc_lengths)
 
                 if slope != -1:
@@ -129,13 +131,13 @@ def tf_idf_english(
             )
 
         # Print memory usage statistics
-        required_memory = N * len(vocab) * 3 * 8 / 1024 / 1024 / 1024
+        required_memory = document_count * len(vocab) * 3 * 8 / 1024 / 1024 / 1024
         print("Required memory : ", required_memory, "GB")
         sparse_matrix_required_memory = tf_idf.nnz * 3 * 8 / 1024 / 1024 / 1024
         method_name = "BM25" if use_bm25 else "TF-IDF"
         print(f"{method_name} required memory : ", sparse_matrix_required_memory, "GB")
         count_of_nonzero = tf_idf.count_nonzero()
-        percentage_of_nonzero = count_of_nonzero / (N * len(vocab))
+        percentage_of_nonzero = count_of_nonzero / (document_count * len(vocab))
         print("Percentage of nonzero elements : ", percentage_of_nonzero)
 
         return tf_idf

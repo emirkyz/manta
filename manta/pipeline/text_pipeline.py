@@ -46,19 +46,27 @@ class TextPipeline:
         pagerank_weights = options.get("pagerank_weights")
 
         if options["LANGUAGE"] == "TR":
-            tdm, vocab, counterized_data, text_array, options["tokenizer"], options["emoji_map"] = (
+            tdm, vocab, counterized_data, text_array, options["tokenizer"], options["emoji_map"], non_empty_mask = (
                 process_turkish_file(
                     df,
                     desired_columns,
                     options["tokenizer"],
                     tokenizer_type=options["tokenizer_type"],
                     emoji_map=options["emoji_map"],
-                    enable_ngram_bpe=options.get("enable_ngram_bpe", False),
-                    ngram_vocab_limit=options.get("ngram_vocab_limit", 10000),
+                    n_gram_discover_count=options.get("n_grams_to_discover", None),
                     min_pair_frequency=options.get("min_pair_frequency", 2),
-                    pagerank_weights=pagerank_weights
+                    pagerank_weights=pagerank_weights,
+                    ngram_auto_k=options.get("ngram_auto_k", 0.5),
+                    console=console
                 )
             )
+            original_text_array = original_text_array[non_empty_mask]
+            if datetime_series is not None:
+                datetime_series = datetime_series[non_empty_mask]
+            if journal_series is not None:
+                journal_series = journal_series[non_empty_mask]
+            if affiliation_series is not None:
+                affiliation_series = affiliation_series[non_empty_mask]
         elif options["LANGUAGE"] == "EN":
             tdm, vocab, counterized_data, text_array, options["emoji_map"], non_empty_mask = process_english_file(
                 df,
@@ -73,6 +81,10 @@ class TextPipeline:
                 ngram_auto_k=options.get("ngram_auto_k", 0.5),
                 filter_standalone_numbers=options.get("filter_standalone_numbers", True),
                 use_pmi=options.get("use_pmi", True),
+                min_df=options.get("min_df"),
+                max_df=options.get("max_df"),
+                extra_stopword_languages=options.get("extra_stopword_languages"),
+                custom_stopwords=options.get("custom_stopwords"),
                 console=console
             )
             original_text_array = original_text_array[non_empty_mask]

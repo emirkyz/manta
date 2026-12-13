@@ -67,9 +67,12 @@ def extract_relevance_top_words(
 
     n_vocab = h_matrix.shape[1]
 
-    # Calculate overall term frequency (weighted by topic sizes)
+    # Overall term frequency, weighted by topic sizes. For NMTF the word
+    # distribution of document topic i is row i of S @ H, so pair W's column
+    # sums with S @ H; pairing them with H's rows ignores how S links topics.
+    effective_h = np.asarray(s_matrix) @ h_matrix if s_matrix is not None else h_matrix
     topic_weights = w_matrix.sum(axis=0)
-    term_frequency = np.sum(h_matrix * topic_weights.reshape(-1, 1), axis=0)
+    term_frequency = np.sum(effective_h * topic_weights.reshape(-1, 1), axis=0)
     overall_word_prob = term_frequency / (term_frequency.sum() + 1e-10)
 
     topic_word_scores = {}
@@ -139,12 +142,17 @@ def _get_top_words_by_relevance(
     valid_mask = topic_word_vector > 1e-10
     relevance_masked = np.where(valid_mask, relevance, -np.inf)
 
-    top_indices = np.argsort(relevance_masked)[::-1][:top_n]
+    # Walk the full ranking and stop once top_n words are kept. Truncating first
+    # and filtering "##" subwords afterwards could leave a topic with one word,
+    # which Gensim scores c_v = 1.0.
+    ranked_indices = np.argsort(relevance_masked)[::-1]
 
     # Extract words with scores, filtering subwords and handling "/" separator
     word_scores = {}
-    for idx in top_indices:
-        if relevance_masked[idx] > -np.inf and idx < len(vocabulary):
+    for idx in ranked_indices:
+        if len(word_scores) >= top_n or relevance_masked[idx] == -np.inf:
+            break
+        if idx < len(vocabulary):
             word = vocabulary[idx]
             if not isinstance(word, str):
                 word = " ".join(str(t) for t in word) if isinstance(word, (list, tuple)) else str(word)
@@ -257,6 +265,16 @@ def calculate_gensim_cv_coherence(
 
     # Create Gensim dictionary from documents
     dictionary = Dictionary(tokenized_docs)
+    vocab_set = set(dictionary.token2id)
+    for name, words in topic_word_scores.items():
+        missing = [w for w in words if w not in vocab_set]
+        print(name, f"{len(missing)}/{len(words)} missing:", missing[:5])
+    _ng = [t for t in dictionary.token2id if "_" in t]
+    print("CORPUS n-gram tokens:", len(_ng), _ng[:10])
+    print("CORPUS vocab size:", len(dictionary.token2id))
+    print("sample doc:", tokenized_docs[0][:20])
+
+
 
     _console.print_debug("Calculate C_V coherence", tag="COHERENCE")
     # Calculate C_V coherence
