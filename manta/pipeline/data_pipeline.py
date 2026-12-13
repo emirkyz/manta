@@ -259,6 +259,24 @@ class DataPipeline:
             options["pagerank_column"] = None
             has_pagerank = False
 
+        # Resolve metadata columns (journal, affiliation) — passed via additional_params / kwargs
+        metadata_col_keys = [("journal_column", "_journal_column"), ("affiliation_column", "_affiliation_column")]
+        resolved_metadata_cols = []
+        for kwarg_key, resolved_key in metadata_col_keys:
+            col_name = options.get(kwarg_key)
+            if col_name:
+                if col_name in df.columns:
+                    resolved_metadata_cols.append(col_name)
+                    options[resolved_key] = col_name
+                else:
+                    _console.print_warning(
+                        f"Metadata column '{col_name}' not found in data. Skipping.",
+                        tag="METADATA"
+                    )
+                    options[resolved_key] = None
+            else:
+                options[resolved_key] = None
+
         # Detect datetime column using centralized handler
         from manta.utils.datetime_handler import DatetimeDetector, DatetimeFormat
 
@@ -285,6 +303,7 @@ class DataPipeline:
             cols_to_keep = [desired_columns, datetime_info.column_name]
             if has_pagerank:
                 cols_to_keep.append(pagerank_col)
+            cols_to_keep.extend(resolved_metadata_cols)
             df = df[cols_to_keep]
 
             _console.print_status(
@@ -300,6 +319,7 @@ class DataPipeline:
             cols_to_keep = [desired_columns]
             if has_pagerank:
                 cols_to_keep.append(pagerank_col)
+            cols_to_keep.extend(resolved_metadata_cols)
             df = df[cols_to_keep]
 
         # Remove duplicates and null values

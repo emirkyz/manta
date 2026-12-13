@@ -96,8 +96,27 @@ def _data_stage(
             f"Extracted {len(datetime_series)} datetime values for temporal analysis", "info"
         )
 
-    tdm, vocab, _, text_array, original_text_array, datetime_series, compat_options = TextPipeline.perform_text_processing(
-        df, ctx.column, compat_options, ctx.console, datetime_series=datetime_series
+    journal_series = None
+    journal_col = compat_options.get("_journal_column")
+    if journal_col and journal_col in df.columns:
+        journal_series = df[journal_col].copy().reset_index(drop=True)
+        ctx.console.print_status(
+            f"Extracted {len(journal_series)} journal values for distribution analysis", "info"
+        )
+
+    affiliation_series = None
+    affil_col = compat_options.get("_affiliation_column")
+    if affil_col and affil_col in df.columns:
+        affiliation_series = df[affil_col].copy().reset_index(drop=True)
+        ctx.console.print_status(
+            f"Extracted {len(affiliation_series)} affiliation values for distribution analysis", "info"
+        )
+
+    tdm, vocab, _, text_array, original_text_array, datetime_series, compat_options, journal_series, affiliation_series = TextPipeline.perform_text_processing(
+        df, ctx.column, compat_options, ctx.console,
+        datetime_series=datetime_series,
+        journal_series=journal_series,
+        affiliation_series=affiliation_series,
     )
 
     if not compat_options.get("use_original_data", True):
@@ -127,6 +146,8 @@ def _data_stage(
         datetime_series=datetime_series,
         datetime_is_combined=compat_options.get("datetime_is_combined_year_month", False),
         pagerank_weights=compat_options.get("pagerank_weights"),
+        journal_series=journal_series,
+        affiliation_series=affiliation_series,
     )
 
     CacheManager.save_cached_data(ctx.paths, cached_data, ctx.console)
@@ -172,7 +193,7 @@ def _output_stage(
 
     table_output_dir = ctx.paths.table_output_dir(ctx.paths.table_name)
 
-    visual_returns = OutputPipeline.generate_outputs(
+    visual_returns, metadata_dist_returns = OutputPipeline.generate_outputs(
         cached_data=cached_data,
         nmf_output=nmf_output,
         word_result=word_result,
@@ -187,7 +208,7 @@ def _output_stage(
     CacheManager.save_model_components(ctx.paths, model_components, ctx.paths.table_name, ctx.console)
 
     ctx.console.record_stage_time("Output Generation", output_start)
-    return visual_returns
+    return visual_returns, metadata_dist_returns
 
 
 def process_file(
@@ -251,12 +272,13 @@ def process_file(
         )
 
         if not config.barebones:
-            visual_returns = _output_stage(
+            visual_returns, metadata_dist_returns = _output_stage(
                 cached_data, nmf_output, word_result,
                 topic_word_scores, topic_doc_scores, config, ctx,
             )
         else:
             visual_returns = None
+            metadata_dist_returns = {}
 
         from .utils.analysis.dominant_topic import get_dominant_topics
         dominant_topics = get_dominant_topics(nmf_output["W"])
@@ -272,6 +294,10 @@ def process_file(
             "visual_returns": visual_returns,
             "document_dominant_topics": document_dominant_topics,
         }
+
+        # Fold in per-topic metadata distributions if computed
+        for key, value in metadata_dist_returns.items():
+            result[key] = value
 
         if config.barebones:
             result["W"] = nmf_output["W"]

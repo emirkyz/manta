@@ -8,7 +8,7 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-def create_visualization(nmf_output, sozluk, table_output_dir, table_name, options, result, topic_word_scores, metin_array, topics_db_eng, emoji_map, program_output_dir, output_dir, datetime_series=None, console=None):
+def create_visualization(nmf_output, sozluk, table_output_dir, table_name, options, result, topic_word_scores, metin_array, topics_db_eng, emoji_map, program_output_dir, output_dir, datetime_series=None, journal_series=None, affiliation_series=None, console=None):
     _console = console or get_console()
     # Normalize S matrix if present (for NMTF)
     if "S" in nmf_output and nmf_output["S"] is not None:
@@ -296,4 +296,26 @@ def create_visualization(nmf_output, sozluk, table_output_dir, table_name, optio
                                     metin_array=metin_array, topics_db_eng=topics_db_eng, table_name=table_name,
                                     emoji_map=emoji_map, base_dir=program_output_dir, output_dir=output_dir)'''
 
-    return topic_dist_img_count if options["gen_topic_distribution"] else None
+    # Generate topic metadata distributions (journal, affiliation)
+    _metadata_returns = {}
+    for _series, _label in [(journal_series, "journal"), (affiliation_series, "affiliation")]:
+        if _series is not None and len(_series) > 0:
+            try:
+                from .topic_metadata_dist import gen_metadata_topic_dist
+                _console.print_status(f"Generating topic {_label} distribution...", "processing")
+                _top_n = options.get(f"{_label}_top_n", 10)
+                _topic_dist = gen_metadata_topic_dist(
+                    W=nmf_output["W"],
+                    series=_series,
+                    label=_label,
+                    output_dir=table_output_dir,
+                    table_name=table_name,
+                    top_n=_top_n,
+                )
+                _metadata_returns[f"topic_top_{_label}s"] = _topic_dist
+                _console.print_debug(f"Generated topic {_label} distribution", tag="VISUALIZATION")
+            except Exception as e:
+                _console.print_warning(f"Failed to generate {_label} distribution: {e}", tag="VISUALIZATION")
+
+    visual_count = topic_dist_img_count if options["gen_topic_distribution"] else None
+    return visual_count, _metadata_returns

@@ -46,7 +46,7 @@ class OutputPipeline:
         # Build a minimal options dict for the visualizer (which still uses the old interface)
         viz_options = config.to_run_options()
 
-        visual_returns = create_visualization(
+        visual_returns, metadata_dist_returns = create_visualization(
             nmf_output,
             cached_data.vocab,
             table_output_dir,
@@ -60,6 +60,8 @@ class OutputPipeline:
             ctx.db_config.program_output_dir,
             ctx.db_config.output_dir,
             datetime_series=cached_data.datetime_series,
+            journal_series=cached_data.journal_series,
+            affiliation_series=cached_data.affiliation_series,
         )
 
         if ctx.console:
@@ -76,4 +78,4 @@ class OutputPipeline:
         if ctx.console:
             ctx.console.print_status("Output generation completed", "success")
 
-        return visual_returns
+        return visual_returns, metadata_dist_returns

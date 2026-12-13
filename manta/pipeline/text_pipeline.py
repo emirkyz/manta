@@ -21,7 +21,9 @@ class TextPipeline:
         options: Dict[str, Any],
         console: Optional[ConsoleManager] = None,
         datetime_series=None,
-    ) -> Tuple[Any, Any, Any, Any, Any, Any, Dict[str, Any]]:
+        journal_series=None,
+        affiliation_series=None,
+    ) -> Tuple[Any, Any, Any, Any, Any, Any, Dict[str, Any], Any, Any]:
         """
         Perform language-specific text processing and feature extraction.
 
@@ -76,10 +78,14 @@ class TextPipeline:
             original_text_array = original_text_array[non_empty_mask]
             if datetime_series is not None:
                 datetime_series = datetime_series[non_empty_mask]
+            if journal_series is not None:
+                journal_series = journal_series[non_empty_mask]
+            if affiliation_series is not None:
+                affiliation_series = affiliation_series[non_empty_mask]
         else:
             raise ValueError(f"Invalid language: {options['LANGUAGE']}")
 
         _console.print_status("Text processing completed", "success")
         del df 
         
-        return tdm, vocab, counterized_data, text_array, original_text_array, datetime_series, options
+        return tdm, vocab, counterized_data, text_array, original_text_array, datetime_series, options, journal_series, affiliation_series

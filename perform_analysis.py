@@ -123,5 +123,7 @@ if __name__ == "__main__":
         pagerank_column="pagerank",
         output_dir="results/beyza_hoca_yeni_veri",
         gen_tsne=True,
-        
+        # journal/affiliation distribution analysis
+        journal_column="JT",
+        affiliation_column="AD",
     )

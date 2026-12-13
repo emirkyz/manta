@@ -269,10 +269,20 @@ class CacheManager:
                     compression='gzip'
                 )
 
+            # Save journal series if present
+            if data.journal_series is not None and len(data.journal_series) > 0:
+                journal_values = [str(v) if v is not None else "" for v in data.journal_series]
+                f.create_dataset('journal_series', data=journal_values, dtype=dt, compression='gzip')
+
+            # Save affiliation series if present
+            if data.affiliation_series is not None and len(data.affiliation_series) > 0:
+                affil_values = [str(v) if v is not None else "" for v in data.affiliation_series]
+                f.create_dataset('affiliation_series', data=affil_values, dtype=dt, compression='gzip')
+
             # Save metadata scalars as attributes
             meta_grp = f.create_group('metadata')
             meta_grp.attrs['datetime_is_combined'] = data.datetime_is_combined
-            meta_grp.attrs['format_version'] = 3  # Incremented for original_documents support
+            meta_grp.attrs['format_version'] = 4  # Incremented for journal/affiliation series support
 
     @staticmethod
     def _load_from_hdf5(
@@ -291,6 +301,14 @@ class CacheManager:
             CachedData object with loaded preprocessing results
         """
         with h5py.File(str(path), 'r') as f:
+            # Check format version and warn if outdated
+            saved_version = f['metadata'].attrs.get('format_version', 1) if 'metadata' in f else 1
+            if saved_version < 4:
+                print(
+                    f"[CACHE] Cache format version {saved_version} predates journal/affiliation support (version 4). "
+                    f"Delete the cache file to regenerate with journal/affiliation distributions."
+                )
+
             # Load vocab
             vocab = [v.decode('utf-8') if isinstance(v, bytes) else v for v in f['vocab'][:]]
 
@@ -328,6 +346,18 @@ class CacheManager:
             if 'pagerank_weights' in f:
                 pagerank_weights = f['pagerank_weights'][:]
 
+            # Load journal series if present
+            journal_series = None
+            if 'journal_series' in f:
+                raw = [v.decode('utf-8') if isinstance(v, bytes) else v for v in f['journal_series'][:]]
+                journal_series = pd.Series(raw)
+
+            # Load affiliation series if present
+            affiliation_series = None
+            if 'affiliation_series' in f:
+                raw = [v.decode('utf-8') if isinstance(v, bytes) else v for v in f['affiliation_series'][:]]
+                affiliation_series = pd.Series(raw)
+
         if console:
             console.print_status("Loaded pre-processed data (HDF5 format).", "success")
 
@@ -338,7 +368,9 @@ class CacheManager:
             original_text_array=original_text_array,
             datetime_series=datetime_series,
             datetime_is_combined=datetime_is_combined,
-            pagerank_weights=pagerank_weights
+            pagerank_weights=pagerank_weights,
+            journal_series=journal_series,
+            affiliation_series=affiliation_series
         )
 
     @staticmethod

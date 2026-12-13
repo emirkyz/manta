@@ -82,6 +82,8 @@ def run_topic_analysis(
     pagerank_column: str = None,
     datetime_column: str = None,
     time_grouping: str = None,
+    journal_column: str = None,
+    affiliation_column: str = None,
     barebones: bool = False,
     **kwargs
 ) -> dict:
@@ -124,6 +126,11 @@ def run_topic_analysis(
             If provided, this column is used directly. If None, auto-detection is used.
         time_grouping: Time grouping for temporal visualizations - "year", "quarter", "month", or "week".
             If None, automatically determined based on the data range.
+        journal_column: Column name containing journal/source names for per-topic journal distribution
+            analysis. If provided, enables journal breakdown in topic outputs.
+        affiliation_column: Column name containing author affiliation or institution names for
+            per-topic affiliation distribution analysis. If provided, enables affiliation breakdown
+            in topic outputs.
         **kwargs: Additional parameters to pass through to the analysis pipeline (e.g., visualization options)
     Returns:
         Dict containing:
@@ -198,6 +205,8 @@ def run_topic_analysis(
         pagerank_column=pagerank_column,
         datetime_column=datetime_column,
         time_grouping=time_grouping,
+        journal_column=journal_column,
+        affiliation_column=affiliation_column,
         barebones=barebones,
         **kwargs
     )

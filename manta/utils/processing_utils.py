@@ -104,6 +104,8 @@ class CachedData:
         datetime_series: Optional datetime values for temporal analysis
         datetime_is_combined: Whether datetime was created from combined year/month columns
         pagerank_weights: Optional PageRank weights for TF-IDF boosting (range [1, 2])
+        journal_series: Optional journal values per document for distribution analysis
+        affiliation_series: Optional affiliation values per document for distribution analysis
     """
     tdm: sparse.csr_matrix
     vocab: List[str]
@@ -112,6 +114,8 @@ class CachedData:
     datetime_series: Optional[pd.Series] = None
     datetime_is_combined: bool = False
     pagerank_weights: Optional[np.ndarray] = None
+    journal_series: Optional[pd.Series] = None
+    affiliation_series: Optional[pd.Series] = None
 
     def __len__(self) -> int:
         """Return number of documents in the cached data."""
@@ -126,6 +130,16 @@ class CachedData:
     def has_pagerank_weights(self) -> bool:
         """Check if PageRank weights are available."""
         return self.pagerank_weights is not None and len(self.pagerank_weights) > 0
+
+    @property
+    def has_journal(self) -> bool:
+        """Check if journal series is available."""
+        return self.journal_series is not None and len(self.journal_series) > 0
+
+    @property
+    def has_affiliation(self) -> bool:
+        """Check if affiliation series is available."""
+        return self.affiliation_series is not None and len(self.affiliation_series) > 0
 
 
 @dataclass
