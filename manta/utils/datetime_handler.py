@@ -34,7 +34,19 @@ _COMMON_DATETIME_NAMES = {
     "date", "datetime", "timestamp", "time",
     "created_at", "updated_at",
     "rev_submit_millis_since_epoch",
+    "year",
 }
+
+# Epoch values are only trusted when the column name also hints at time;
+# otherwise any large numeric ID (scopus_id, pmid, ...) looks like an epoch.
+_EPOCH_NAME_HINTS = ("epoch", "millis", "unix", "time", "timestamp", "date")
+
+# Identifier-style columns must never be picked up as datetime candidates.
+_ID_NAME_SUFFIXES = ("id", "_id", "key", "_key", "doi", "issn", "isbn")
+
+
+def _looks_like_id_column(col_lower: str) -> bool:
+    return col_lower == "id" or col_lower.endswith(_ID_NAME_SUFFIXES)
 
 
 class DatetimeFormat(Enum):
@@ -50,7 +62,7 @@ class DatetimeFormat(Enum):
 class DatetimeInfo:
     column_name: str
     format: DatetimeFormat
-    source: str  # "user", "auto_combined", "auto_detected"
+    source: str  # "user", "auto_combined", "auto_year", "auto_detected"
 
 
 class DatetimeDetector:
@@ -60,7 +72,7 @@ class DatetimeDetector:
         """Detect datetime column with clear priority order.
 
         Priority 1: User-provided column (if valid)
-        Priority 2: Year + month column combination
+        Priority 2: Year + month column combination, or a bare year column
         Priority 3: Auto-detect by scoring all columns
         """
         # Priority 1: User-provided column
@@ -82,6 +94,14 @@ class DatetimeDetector:
                 source="auto_combined",
             )
 
+        # Priority 2b: bare year column (common in bibliographic exports)
+        if "year" in df.columns and DatetimeDetector._is_year_series(df["year"]):
+            return DatetimeInfo(
+                column_name="year",
+                format=DatetimeFormat.YEAR_ONLY,
+                source="auto_year",
+            )
+
         # Priority 3: Auto-detect best candidate
         best_col = None
         best_score = 0.0
@@ -94,9 +114,21 @@ class DatetimeDetector:
 
         if best_col and best_score > 0.3:
             fmt = DatetimeDetector.infer_format(df[best_col], best_col)
+            print(f"Detected datetime column: {best_col} ({fmt})")
             return DatetimeInfo(column_name=best_col, format=fmt, source="auto_detected")
 
         return None
+
+    @staticmethod
+    def _is_year_series(series: pd.Series) -> bool:
+        """Check whether a column's values plausibly are calendar years."""
+        sample = series.dropna().head(50)
+        if len(sample) == 0:
+            return False
+        numeric = pd.to_numeric(sample, errors="coerce").dropna()
+        if len(numeric) < len(sample) * 0.8:
+            return False
+        return bool(((numeric >= 1900) & (numeric <= 2100)).mean() >= 0.8)
 
     @staticmethod
     def infer_format(series: pd.Series, column_name: str = "") -> DatetimeFormat:
@@ -150,10 +182,15 @@ class DatetimeDetector:
         if pd.api.types.is_datetime64_any_dtype(series):
             return 1.0
 
+        # Identifier columns (scopus_id, pmid, dedup_key, ...) are never datetimes,
+        # no matter how epoch-like their numeric range looks.
+        if _looks_like_id_column(col_lower):
+            return 0.0
+
         # Name-based scoring
         if col_lower in _COMMON_DATETIME_NAMES:
             score += 0.5
-        elif any(hint in col_lower for hint in ("date", "time", "epoch", "millis", "created", "updated")):
+        elif any(hint in col_lower for hint in ("date", "time", "epoch", "millis", "created", "updated", "year")):
             score += 0.3
 
         # Data-based scoring: try parsing a sample
@@ -167,12 +204,12 @@ class DatetimeDetector:
             min_val, max_val = numeric.min(), numeric.max()
             if 1900 <= min_val <= 2100 and 1900 <= max_val <= 2100:
                 score += 0.2  # could be year, but also could be generic int
-            elif min_val > 1e9:
-                score += 0.4  # likely epoch
+            elif min_val > 1e9 and any(hint in col_lower for hint in _EPOCH_NAME_HINTS):
+                score += 0.4  # epoch-sized values with a time-like name
         else:
             # Non-numeric: try datetime parsing
             try:
-                parsed = pd.to_datetime(sample, errors="coerce",format="mixed")
+                parsed = pd.to_datetime(sample, errors="coerce")
                 success_rate = parsed.notna().sum() / len(sample)
                 score += success_rate * 0.5
             except Exception:

@@ -8,6 +8,7 @@ weighted (normalized W-weight sum) modes.
 
 from pathlib import Path
 from typing import Dict, List, Union
+import json
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -120,10 +121,32 @@ def gen_metadata_topic_dist(
         entries.sort(key=lambda x: (x["count"], x["weight"]), reverse=True)
         result[topic_idx] = entries[:top_n]
 
-    # ---- Generate PNG ----
+    # ---- Generate PNG and JSON ----
     _save_metadata_dist_png(result, label, output_dir, table_name, n_topics, top_n)
+    _save_metadata_dist_json(result, label, output_dir, table_name)
 
     return result
+
+
+def _save_metadata_dist_json(
+    result: Dict[int, List[dict]],
+    label: str,
+    output_dir: Union[str, Path],
+    table_name: str,
+) -> Path:
+    """Save per-topic distribution as JSON alongside the PNG."""
+    output_dir_path = Path(output_dir)
+    output_dir_path.mkdir(parents=True, exist_ok=True)
+
+    # Convert int keys to strings for valid JSON
+    json_data = {str(topic_idx): entries for topic_idx, entries in result.items()}
+
+    json_path = output_dir_path / f"{table_name}_topic_{label}_dist.json"
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(json_data, f, ensure_ascii=False, indent=2)
+
+    print(f"[{label}] Distribution JSON saved to: {json_path}")
+    return json_path
 
 
 def _save_metadata_dist_png(

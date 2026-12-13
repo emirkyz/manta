@@ -1,4 +1,3 @@
-from numpy.distutils.misc_util import colour_text
 from sklearn.manifold import TSNE
 import pandas as pd
 import matplotlib.pyplot as plt

@@ -49,7 +49,7 @@ def process_text(text: str, emoji_map=None) -> str:
             text = emoji.replace_emoji(text, replace='emoji')
 
     metin = str(text)  # Metni string'e çevir
-    secilen_kategoriler = ['Ll', "Nd"]
+    secilen_kategoriler = ['Ll'] #, "Nd"
     metin = TurkishStr(metin).lower()
     zamirler = nltk.corpus.stopwords.words('turkish')
     kategoriler = [unicodedata.category(karakter) for karakter in metin]

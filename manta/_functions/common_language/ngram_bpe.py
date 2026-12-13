@@ -464,6 +464,8 @@ class WordPairBPE:
             last_end = 0
 
             for match_pos in match_positions:
+                if match_pos < last_end:  # ← ADD: overlapping match, already merged
+                    continue
                 # Add elements before this match
                 if match_pos > last_end:
                     result_segments.append(doc_array[last_end:match_pos])
