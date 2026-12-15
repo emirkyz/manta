@@ -11,12 +11,13 @@ Example:
     representing the "good product" n-gram.
 """
 
+import heapq
 import json
 import math
 import os
 import time
 from collections import Counter, defaultdict
-from itertools import chain
+from itertools import chain, pairwise
 from operator import itemgetter
 from typing import Dict, List, Optional, Tuple, TYPE_CHECKING
 
@@ -100,6 +101,72 @@ def count_pairs_from_docs_numba(docs_list):
                 idx += 1
 
     return all_pairs
+
+
+class _PairQueue:
+    """Track eligible pairs in original insertion order, including reinsertions."""
+
+    def __init__(self, documents, minimum):
+        self.minimum = minimum
+        counts = Counter(pair for doc in documents for pair in pairwise(doc.tolist()))
+        # Only pairs containing the next fresh ID can gain occurrences.
+        self.counts = {pair: n for pair, n in counts.items() if n >= minimum}
+        del counts
+        self.serial = len(self.counts)
+        self.heap = [(-n, i, pair) for i, (pair, n) in enumerate(self.counts.items())]
+        heapq.heapify(self.heap)
+        self.order = {pair: i for _, i, pair in self.heap}
+
+    def pop(self):
+        while self.heap:
+            negative, position, pair = heapq.heappop(self.heap)
+            if self.order.get(pair) != position:
+                continue
+            count = self.counts.get(pair, 0)
+            if count == -negative:
+                return pair
+            if count >= self.minimum:
+                heapq.heappush(self.heap, (-count, position, pair))
+        return None
+
+    def compact(self):
+        self.heap = [
+            (-self.counts[pair], position, pair)
+            for _, position, pair in self.heap
+            if self.order.get(pair) == position and self.counts.get(pair, 0) >= self.minimum
+        ]
+        heapq.heapify(self.heap)
+
+    def update(self, documents, modified, originals, new_id):
+        counts = self.counts
+        inserted = {}
+        for index in modified:
+            # Preserve the legacy remove/reinsert order even for unchanged pairs
+            # whose entire corpus frequency temporarily falls to zero.
+            for pair in pairwise(originals[index].tolist()):
+                count = counts.get(pair)
+                if count is None:
+                    continue
+                if count == 1:
+                    del counts[pair]
+                    self.order.pop(pair, None)
+                    inserted[pair] = None
+                else:
+                    counts[pair] = count - 1
+            for pair in pairwise(documents[index].tolist()):
+                if pair in counts:
+                    counts[pair] += 1
+                elif new_id in pair or pair in inserted:
+                    self.serial += 1
+                    inserted[pair] = self.serial
+                    counts[pair] = 1
+
+        for pair, position in inserted.items():
+            if counts.get(pair, 0) >= self.minimum:
+                self.order[pair] = position
+                heapq.heappush(self.heap, (-counts[pair], position, pair))
+            else:
+                counts.pop(pair, None)
 
 
 class WordPairBPE:
@@ -754,10 +821,8 @@ class WordPairBPE:
         self._console.print_debug(f"Starting optimized n-gram BPE with vocab size: {self.current_vocab_size}", tag="N-GRAM BPE")
         self._console.print_debug(f"Target vocab limit: {self.vocab_limit}", tag="N-GRAM BPE")
         self._console.print_debug(f"Using dtype: {dtype.__name__} for memory efficiency", tag="N-GRAM BPE")
-        if self.use_pmi:
-            self._console.print_debug("Using PMI scoring (helps number-word pairs compete with word-word pairs)", tag="N-GRAM BPE")
-        self._console.print_debug("Using inverted index, vectorized operations, and incremental frequency updates", tag="N-GRAM BPE")
-
+        # The existing optimized path ranks by raw pair frequency.
+        self.use_pmi = False
         # Build inverted index once at start
         self._console.print_debug("Building inverted index...", tag="N-GRAM BPE")
         idx_start = time.time()
@@ -765,20 +830,8 @@ class WordPairBPE:
         timing_stats["inverted_index_time"] = time.time() - idx_start
         self._console.print_debug(f"Inverted index built with {len(self.inverted_index)} unique tokens", tag="N-GRAM BPE")
 
-        # Build token frequencies for PMI scoring
-        if self.use_pmi:
-            self._console.print_debug("Computing token frequencies for PMI scoring...", tag="N-GRAM BPE")
-            pmi_start = time.time()
-            self.token_frequencies, self.total_tokens = self.build_token_frequencies(working_data)
-            pmi_time = time.time() - pmi_start
-            self._console.print_debug(
-                f"Token frequencies computed in {pmi_time:.2f}s (total tokens: {self.total_tokens}, unique: {len(self.token_frequencies)})",
-                tag="N-GRAM BPE"
-            )
-
-        # Build initial frequency table once
         freq_start = time.time()
-        pair_frequencies = self.build_pair_frequency_table_optimized(working_data)
+        queue = _PairQueue(working_data, self.min_pair_frequency)
         timing_stats["initial_freq_time"] = time.time() - freq_start
 
         # Create progress bar with rate display
@@ -791,15 +844,11 @@ class WordPairBPE:
             smoothing=0.3,
             mininterval=0.1,
         )
-        #self.use_pmi = True
         iteration = 0
-        if self.use_pmi:
-            self._console.print_debug("Using PMI scoring for test purposes", tag="N-GRAM BPE")
-
         while self.current_vocab_size < self.vocab_limit:
-            # Find most frequent pair from current frequency table
-            most_frequent_pair = self.find_most_frequent_pair(pair_frequencies)
-
+            if iteration and iteration % 250 == 0:
+                queue.compact()
+            most_frequent_pair = queue.pop()
             if most_frequent_pair is None:
                 pbar.close()
                 self._console.print_debug(
@@ -810,7 +859,7 @@ class WordPairBPE:
 
             # Assign new ID to this pair
             new_id = self.current_vocab_size
-            frequency = pair_frequencies[most_frequent_pair]
+            frequency = queue.counts[most_frequent_pair]
             word1, word2 = most_frequent_pair
 
             # Find candidate documents using inverted index (intersection of docs containing word1 and word2)
@@ -899,39 +948,8 @@ class WordPairBPE:
             )
             timing_stats["merge_time"] += time.time() - merge_start
 
-            # Update token frequencies for PMI scoring
-            if self.use_pmi and modified_indices:
-                # Count actual merges by looking at document length changes
-                total_merges = 0
-                for doc_idx in modified_indices:
-                    if doc_idx in old_docs_backup:
-                        old_len = len(old_docs_backup[doc_idx])
-                        new_len = len(working_data[doc_idx])
-                        # Each merge reduces length by 1 (two tokens -> one)
-                        merges_in_doc = old_len - new_len
-                        total_merges += merges_in_doc
-
-                if total_merges > 0:
-                    # Decrease token frequencies for merged tokens
-                    word1, word2 = most_frequent_pair
-                    self.token_frequencies[int(word1)] = max(
-                        0, self.token_frequencies.get(int(word1), 0) - total_merges
-                    )
-                    self.token_frequencies[int(word2)] = max(
-                        0, self.token_frequencies.get(int(word2), 0) - total_merges
-                    )
-                    # Increase frequency for new merged token
-                    self.token_frequencies[int(new_id)] = (
-                        self.token_frequencies.get(int(new_id), 0) + total_merges
-                    )
-                    # Total tokens decreases (two tokens become one for each merge)
-                    self.total_tokens -= total_merges
-
-            # Incrementally update frequency table (only for modified documents)
             freq_update_start = time.time()
-            pair_frequencies = self.update_pair_frequencies_incremental(
-                pair_frequencies, working_data, modified_indices, old_docs_backup
-            )
+            queue.update(working_data, modified_indices, old_docs_backup, new_id)
             timing_stats["freq_update_time"] += time.time() - freq_update_start
 
             # Update vocabulary size
