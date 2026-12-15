@@ -25,7 +25,7 @@ class TopicAnalysisConfig:
 
     # Supported values for configuration options
     SUPPORTED_LANGUAGES = {'EN', 'TR'}
-    SUPPORTED_NMF_METHODS = {'nmf', 'nmtf', 'pnmf'}
+    SUPPORTED_NMF_METHODS = {'nmf', 'nmtf', 'pnmf', 'dnmf'}
     SUPPORTED_TOKENIZER_TYPES = {'bpe', 'wordpiece'}
 
     language: str = 'EN'
@@ -47,6 +47,11 @@ class TopicAnalysisConfig:
     keep_numbers: bool = False  # Preserve numbers for BPE merging
     filter_standalone_numbers: bool = True  # Filter unmerged numbers after BPE
     use_pmi: bool = True  # Use PMI scoring for BPE when keep_numbers is True
+    # Vocabulary pruning (English). None keeps every term, preserving earlier behaviour.
+    min_df: Optional[float] = None  # Min document frequency: int = documents, float in (0,1) = proportion
+    max_df: Optional[float] = None  # Max document frequency, same units as min_df
+    extra_stopword_languages: Optional[List[str]] = None  # NLTK languages to drop alongside English
+    custom_stopwords: Optional[List[str]] = None  # Corpus-specific terms to drop
     save_to_db: bool = False
     data_filter_options: DataFilterOptions = field(default_factory=DataFilterOptions)
     output_name: Optional[str] = None
@@ -60,8 +65,15 @@ class TopicAnalysisConfig:
     nmf_variants: Optional[List[str]] = None  # List of NMF variants to run (defaults to [nmf_method])
     datetime_column: Optional[str] = None  # Column name for temporal analysis
     pagerank_column: Optional[str] = None  # Column name for PageRank weights (boosts TF-IDF)
+    time_grouping: Optional[str] = None  # Time grouping for temporal analysis: 'year', 'quarter', 'month', 'week' (auto if None)
+
+    barebones: bool = False  # Skip coherence, silhouette, visualizations, and all disk writes
 
     additional_params: Dict = field(default_factory=dict)
+
+    window_method: str = "nmf"
+    window_topic_count: Optional[int] = None
+    window_k_candidates: Optional[List[int]] = None
 
     def __post_init__(self):
         """Validate configuration after initialization."""
@@ -69,6 +81,11 @@ class TopicAnalysisConfig:
 
     def validate(self) -> None:
         """Validate all configuration options."""
+        if self.barebones:
+            self.generate_wordclouds = False
+            self.export_excel = False
+            self.topic_distribution = False
+            self.word_pairs_out = False
         # Validate language
         if self.language.upper() not in self.SUPPORTED_LANGUAGES:
             raise ValueError(f"Unsupported language: {self.language}. Must be one of {self.SUPPORTED_LANGUAGES}")
@@ -144,6 +161,10 @@ class TopicAnalysisConfig:
             "keep_numbers": self.keep_numbers,
             "filter_standalone_numbers": self.filter_standalone_numbers,
             "use_pmi": self.use_pmi,
+            "min_df": self.min_df,
+            "max_df": self.max_df,
+            "extra_stopword_languages": self.extra_stopword_languages,
+            "custom_stopwords": self.custom_stopwords,
             "gen_cloud": self.generate_wordclouds,
             "save_excel": self.export_excel,
             "gen_topic_distribution": self.topic_distribution,
@@ -161,6 +182,11 @@ class TopicAnalysisConfig:
             "nmf_variants": self.nmf_variants if self.nmf_variants is not None else [self.nmf_method],
             "datetime_column": self.datetime_column,
             "pagerank_column": self.pagerank_column,
+            "time_grouping": self.time_grouping,
+            "window_method": self.window_method,
+            "window_topic_count": self.window_topic_count,
+            "window_k_candidates": self.window_k_candidates,
+            "barebones": self.barebones,
         }
 
         # Merge additional parameters from kwargs
@@ -315,6 +341,10 @@ def create_config_from_params(
     keep_numbers: bool = False,
     filter_standalone_numbers: bool = True,
     use_pmi: bool = True,
+    min_df: Optional[float] = None,
+    max_df: Optional[float] = None,
+    extra_stopword_languages: Optional[List[str]] = None,
+    custom_stopwords: Optional[List[str]] = None,
     generate_wordclouds: bool = True,
     export_excel: bool = True,
     topic_distribution: bool = True,
@@ -332,6 +362,11 @@ def create_config_from_params(
     nmf_variants: Optional[List[str]] = None,
     datetime_column: Optional[str] = None,
     pagerank_column: Optional[str] = None,
+    time_grouping: Optional[str] = None,
+    barebones: bool = False,
+    window_method: str = "nmf",
+    window_topic_count: Optional[int] = None,
+    window_k_candidates: Optional[List[int]] = None,
     **kwargs
 ) -> TopicAnalysisConfig:
     """Create a TopicAnalysisConfig from individual parameters."""
@@ -345,6 +380,9 @@ def create_config_from_params(
         topic_count=topic_count,
         words_per_topic=words_per_topic,
         nmf_method=nmf_method,
+        window_method=window_method,
+        window_topic_count=window_topic_count,
+        window_k_candidates=window_k_candidates,
         tokenizer_type=tokenizer_type,
         lemmatize=lemmatize,
         generate_wordclouds=generate_wordclouds,
@@ -359,6 +397,10 @@ def create_config_from_params(
         keep_numbers=keep_numbers,
         filter_standalone_numbers=filter_standalone_numbers,
         use_pmi=use_pmi,
+        min_df=min_df,
+        max_df=max_df,
+        extra_stopword_languages=extra_stopword_languages,
+        custom_stopwords=custom_stopwords,
         save_to_db=save_to_db,
         data_filter_options=dfo,
         output_name=output_name,
@@ -370,5 +412,7 @@ def create_config_from_params(
         nmf_variants=nmf_variants,
         datetime_column=datetime_column,
         pagerank_column=pagerank_column,
+        time_grouping=time_grouping,
+        barebones=barebones,
         additional_params=kwargs
     )

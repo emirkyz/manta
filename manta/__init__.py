@@ -30,7 +30,7 @@ Command Line Usage:
 """
 
 # Version information
-__version__ = "0.9.1"
+__version__ = "0.10.0"
 __author__ = "Emir Kyz"
 __email__ = "emirkyzmain@gmail.com"
 
@@ -80,6 +80,11 @@ def run_topic_analysis(
     save_to_db: bool = False,
     output_dir: str = None,
     pagerank_column: str = None,
+    datetime_column: str = None,
+    time_grouping: str = None,
+    journal_column: str = None,
+    affiliation_column: str = None,
+    barebones: bool = False,
     **kwargs
 ) -> dict:
     """
@@ -117,6 +122,15 @@ def run_topic_analysis(
         output_dir: Base directory for outputs. Defaults to current working directory.
         pagerank_column: Column name containing PageRank scores to use for TF-IDF weighting.
             If provided, documents with higher PageRank get boosted TF-IDF scores (range 1-2x).
+        datetime_column: Column name containing datetime values for temporal analysis.
+            If provided, this column is used directly. If None, auto-detection is used.
+        time_grouping: Time grouping for temporal visualizations - "year", "quarter", "month", or "week".
+            If None, automatically determined based on the data range.
+        journal_column: Column name containing journal/source names for per-topic journal distribution
+            analysis. If provided, enables journal breakdown in topic outputs.
+        affiliation_column: Column name containing author affiliation or institution names for
+            per-topic affiliation distribution analysis. If provided, enables affiliation breakdown
+            in topic outputs.
         **kwargs: Additional parameters to pass through to the analysis pipeline (e.g., visualization options)
     Returns:
         Dict containing:
@@ -161,9 +175,7 @@ def run_topic_analysis(
     from pathlib import Path
 
     from .config import create_config_from_params
-
-    # Import dependencies only when needed
-    from .manta_entry import run_manta_process
+    from .manta_entry import process_file
 
     # Validate inputs
     if filepath is None and dataframe is None:
@@ -171,7 +183,7 @@ def run_topic_analysis(
     if filepath is not None and dataframe is not None:
         raise ValueError("Cannot provide both filepath and dataframe - choose one")
 
-    # Create configuration object from function parameters
+    # Create and validate configuration object
     config = create_config_from_params(
         language=language,
         topic_count=topic_count,
@@ -179,7 +191,7 @@ def run_topic_analysis(
         lemmatize=lemmatize,
         tokenizer_type=tokenizer_type,
         words_per_topic=words_per_topic,
-        n_grams_to_discover = n_grams_to_discover,
+        n_grams_to_discover=n_grams_to_discover,
         word_pairs_out=word_pairs_out,
         generate_wordclouds=generate_wordclouds,
         export_excel=export_excel,
@@ -191,33 +203,31 @@ def run_topic_analysis(
         save_to_db=save_to_db,
         output_name=output_name,
         pagerank_column=pagerank_column,
+        datetime_column=datetime_column,
+        time_grouping=time_grouping,
+        journal_column=journal_column,
+        affiliation_column=affiliation_column,
+        barebones=barebones,
         **kwargs
     )
 
-    # Set output name if not provided
     if config.output_name is None:
-        if filepath:
+        if barebones:
+            import uuid
+            config.output_name = f"barebones_{uuid.uuid4().hex[:8]}"
+        elif filepath:
             config.output_name = config.generate_output_name(filepath)
         else:
-            # Generate name for DataFrame input
             config.output_name = f"dataframe_{nmf_method}_{tokenizer_type}_{topic_count}"
 
-    # Convert config to run_options format
-    run_options = config.to_run_options()
+    resolved_filepath = str(Path(filepath).resolve()) if filepath else None
 
-    # Prepare filepath argument
-    resolved_filepath = None
-    if filepath:
-        resolved_filepath = str(Path(filepath).resolve())
-
-    # Run the analysis
-    return run_manta_process(
+    return process_file(
+        config=config,
         filepath=resolved_filepath,
         dataframe=dataframe,
-        table_name=run_options['output_name'],
-        desired_columns=column,
-        options=run_options,
-        output_base_dir=output_dir
+        column=column,
+        output_base_dir=output_dir,
     )
 
 

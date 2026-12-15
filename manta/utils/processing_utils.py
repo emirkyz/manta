@@ -1,8 +1,8 @@
 """Processing utilities and dataclasses for MANTA topic analysis."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional, List
+from typing import Any, Optional, List
 import numpy as np
 import pandas as pd
 import scipy.sparse as sparse
@@ -104,6 +104,8 @@ class CachedData:
         datetime_series: Optional datetime values for temporal analysis
         datetime_is_combined: Whether datetime was created from combined year/month columns
         pagerank_weights: Optional PageRank weights for TF-IDF boosting (range [1, 2])
+        journal_series: Optional journal values per document for distribution analysis
+        affiliation_series: Optional affiliation values per document for distribution analysis
     """
     tdm: sparse.csr_matrix
     vocab: List[str]
@@ -112,6 +114,8 @@ class CachedData:
     datetime_series: Optional[pd.Series] = None
     datetime_is_combined: bool = False
     pagerank_weights: Optional[np.ndarray] = None
+    journal_series: Optional[pd.Series] = None
+    affiliation_series: Optional[pd.Series] = None
 
     def __len__(self) -> int:
         """Return number of documents in the cached data."""
@@ -126,6 +130,16 @@ class CachedData:
     def has_pagerank_weights(self) -> bool:
         """Check if PageRank weights are available."""
         return self.pagerank_weights is not None and len(self.pagerank_weights) > 0
+
+    @property
+    def has_journal(self) -> bool:
+        """Check if journal series is available."""
+        return self.journal_series is not None and len(self.journal_series) > 0
+
+    @property
+    def has_affiliation(self) -> bool:
+        """Check if affiliation series is available."""
+        return self.affiliation_series is not None and len(self.affiliation_series) > 0
 
 
 @dataclass
@@ -157,7 +171,6 @@ class ModelComponents:
             'W': self.W,
             'H': self.H,
             'vocab': self.vocab,
-            'text_array': self.text_array,
         }
         if self.S is not None:
             result['S'] = self.S
@@ -165,7 +178,7 @@ class ModelComponents:
 
     @classmethod
     def from_nmf_output(cls, nmf_output: dict, vocab: List[str],
-                       text_array: List[str]) -> 'ModelComponents':
+                        text_array: List[str]) -> 'ModelComponents':
         """Create ModelComponents from NMF pipeline output.
 
         Args:
@@ -183,3 +196,19 @@ class ModelComponents:
             text_array=text_array,
             S=nmf_output.get("S")  # None if not present (NMF vs NMTF)
         )
+
+
+@dataclass
+class PipelineContext:
+    """Bundles pipeline infrastructure and mutable runtime state for a single analysis run.
+
+    Replaces the pattern of passing paths, db_config, console, and column as separate
+    arguments through every stage function. The emoji_map and tokenizer fields are
+    mutable runtime state populated during the data stage.
+    """
+    paths: ProcessingPaths
+    db_config: Any
+    console: Any  # ConsoleManager — avoid circular import with string annotation
+    column: str
+    emoji_map: Optional[Any] = field(default=None)
+    tokenizer: Optional[Any] = field(default=None)

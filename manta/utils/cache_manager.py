@@ -15,6 +15,22 @@ from ..utils.console.console_manager import ConsoleManager
 CHUNK_SIZE = 10000
 
 
+# Version 5: TF-IDF fixes (real term counts, nonnegative Turkish IDF, empty-row handling).
+# Version 6: full-precision timestamps; missing journal/affiliation stored as missing.
+# Older caches are rejected and rebuilt.
+CACHE_FORMAT_VERSION = 6
+
+
+def _metadata_to_text(value) -> str:
+    """Serialize one journal/affiliation value; missing values become "".
+
+    str(np.nan) is "nan", which reloaded as a journal named "nan".
+    """
+    if value is None or (not isinstance(value, str) and pd.isna(value)):
+        return ""
+    return str(value)
+
+
 class CacheManager:
     """Manages loading and saving of preprocessed data and model components.
 
@@ -124,8 +140,8 @@ class CacheManager:
     def _serialize_datetime(datetime_series: pd.Series) -> dict:
         """Convert datetime series to serializable format.
 
-        Stores datetime as separate year and month arrays to avoid conversion issues.
-        This approach is consistent with how datetime is handled throughout the codebase.
+        Expects datetime_series to already be converted to datetime64 dtype
+        (handled upstream by DatetimeDetector.convert_to_datetime).
 
         Args:
             datetime_series: Pandas Series with datetime values
@@ -133,59 +149,19 @@ class CacheManager:
         Returns:
             Dictionary with 'year' and 'month' NumPy arrays
         """
-        # Ensure it's datetime type
+        # Fallback conversion if not already datetime (e.g. legacy code paths)
         if not pd.api.types.is_datetime64_any_dtype(datetime_series):
-            # Detect the type of values and convert appropriately
-            # pd.to_datetime() interprets integers as nanoseconds since epoch,
-            # which produces wrong dates (1970) for year values like 2000, 2020
-            sample = datetime_series.dropna()
-            if len(sample) > 0:
-                try:
-                    numeric_sample = pd.to_numeric(sample, errors='coerce').dropna()
-                    if len(numeric_sample) > 0:
-                        min_val = numeric_sample.min()
-                        max_val = numeric_sample.max()
+            from manta.utils.datetime_handler import DatetimeDetector
+            fmt = DatetimeDetector.infer_format(datetime_series)
+            datetime_series = DatetimeDetector.convert_to_datetime(datetime_series, fmt)
 
-                        # Check if values are years (1900-2100 range)
-                        if 1900 < min_val < 2100 and 1900 < max_val < 2100:
-                            # Convert year integers to datetime properly
-                            datetime_series = pd.to_datetime(
-                                datetime_series.astype(int).astype(str),
-                                format='%Y',
-                                errors='coerce'
-                            )
-                        # Check if values are POSIX timestamps (milliseconds since epoch)
-                        elif min_val > 1e12:
-                            datetime_series = pd.to_datetime(datetime_series, unit='ms', errors='coerce')
-                        # Check if values are POSIX timestamps (seconds since epoch)
-                        elif min_val > 1e9:
-                            datetime_series = pd.to_datetime(datetime_series, unit='s', errors='coerce')
-                        else:
-                            # Fallback to standard conversion
-                            datetime_series = pd.to_datetime(datetime_series, errors='coerce')
-                    else:
-                        # Non-numeric values, try standard conversion
-                        datetime_series = pd.to_datetime(datetime_series, errors='coerce')
-                except Exception:
-                    # If detection fails, try standard conversion
-                    datetime_series = pd.to_datetime(datetime_series, errors='coerce')
-            else:
-                datetime_series = pd.to_datetime(datetime_series, errors='coerce')
-
-        # Extract year and month components
-        # Handle both Series and DatetimeIndex
-        if hasattr(datetime_series, 'dt'):
-            # It's a Series with datetime accessor
-            return {
-                'year': datetime_series.dt.year.values,
-                'month': datetime_series.dt.month.values
-            }
-        else:
-            # It's a DatetimeIndex
-            return {
-                'year': datetime_series.year.values,
-                'month': datetime_series.month.values
-            }
+        # Store full-precision timestamps as int64 nanoseconds. NaT becomes
+        # the int64 minimum and reloads as NaT. Year and month alone lost the
+        # day, so every date reloaded as the 1st of its month.
+        values = pd.Series(datetime_series)
+        if getattr(values.dt, 'tz', None) is not None:
+            values = values.dt.tz_convert(None)
+        return {'ns': values.to_numpy(dtype='datetime64[ns]').view('int64')}
 
     @staticmethod
     def _deserialize_datetime(datetime_data) -> pd.Series:
@@ -200,7 +176,12 @@ class CacheManager:
         Returns:
             Pandas Series with properly typed datetime values
         """
-        # New format: dictionary with year and month arrays
+        # Current format: int64 nanoseconds, NaT stored as the int64 minimum
+        if hasattr(datetime_data, 'keys') and 'ns' in datetime_data:
+            ns = np.asarray(datetime_data['ns'], dtype='int64')
+            return pd.Series(ns.view('datetime64[ns]'))
+
+        # Older format: dictionary with year and month arrays
         if isinstance(datetime_data, dict) or (hasattr(datetime_data, 'keys') and 'year' in datetime_data):
             year = datetime_data['year']
             month = datetime_data['month']
@@ -295,8 +276,7 @@ class CacheManager:
             if data.datetime_series is not None:
                 datetime_dict = CacheManager._serialize_datetime(data.datetime_series)
                 dt_grp = f.create_group('datetime')
-                dt_grp.create_dataset('year', data=datetime_dict['year'], compression='gzip')
-                dt_grp.create_dataset('month', data=datetime_dict['month'], compression='gzip')
+                dt_grp.create_dataset('ns', data=datetime_dict['ns'], compression='gzip')
 
             # Save pagerank weights if present
             if data.pagerank_weights is not None and len(data.pagerank_weights) > 0:
@@ -306,10 +286,20 @@ class CacheManager:
                     compression='gzip'
                 )
 
+            # Save journal series if present
+            if data.journal_series is not None and len(data.journal_series) > 0:
+                journal_values = [_metadata_to_text(v) for v in data.journal_series]
+                f.create_dataset('journal_series', data=journal_values, dtype=dt, compression='gzip')
+
+            # Save affiliation series if present
+            if data.affiliation_series is not None and len(data.affiliation_series) > 0:
+                affil_values = [_metadata_to_text(v) for v in data.affiliation_series]
+                f.create_dataset('affiliation_series', data=affil_values, dtype=dt, compression='gzip')
+
             # Save metadata scalars as attributes
             meta_grp = f.create_group('metadata')
             meta_grp.attrs['datetime_is_combined'] = data.datetime_is_combined
-            meta_grp.attrs['format_version'] = 3  # Incremented for original_documents support
+            meta_grp.attrs['format_version'] = CACHE_FORMAT_VERSION
 
     @staticmethod
     def _load_from_hdf5(
@@ -328,6 +318,14 @@ class CacheManager:
             CachedData object with loaded preprocessing results
         """
         with h5py.File(str(path), 'r') as f:
+            # Check format version and warn if outdated
+            saved_version = f['metadata'].attrs.get('format_version', 1) if 'metadata' in f else 1
+            if saved_version < CACHE_FORMAT_VERSION:
+                raise ValueError(
+                    f"Cache format version {saved_version} was written with an older TF-IDF weighting or lossy metadata "
+                    f"(current version {CACHE_FORMAT_VERSION}). Reprocessing required."
+                )
+
             # Load vocab
             vocab = [v.decode('utf-8') if isinstance(v, bytes) else v for v in f['vocab'][:]]
 
@@ -353,17 +351,25 @@ class CacheManager:
             datetime_series = None
             datetime_is_combined = False
             if 'datetime' in f:
-                datetime_dict = {
-                    'year': f['datetime/year'][:],
-                    'month': f['datetime/month'][:]
-                }
-                datetime_series = CacheManager._deserialize_datetime(datetime_dict)
+                datetime_series = CacheManager._deserialize_datetime({'ns': f['datetime/ns'][:]})
                 datetime_is_combined = f['metadata'].attrs.get('datetime_is_combined', False)
 
             # Load pagerank weights if present
             pagerank_weights = None
             if 'pagerank_weights' in f:
                 pagerank_weights = f['pagerank_weights'][:]
+
+            # Load journal series if present
+            journal_series = None
+            if 'journal_series' in f:
+                raw = [v.decode('utf-8') if isinstance(v, bytes) else v for v in f['journal_series'][:]]
+                journal_series = pd.Series(raw, dtype=object).replace("", np.nan)
+
+            # Load affiliation series if present
+            affiliation_series = None
+            if 'affiliation_series' in f:
+                raw = [v.decode('utf-8') if isinstance(v, bytes) else v for v in f['affiliation_series'][:]]
+                affiliation_series = pd.Series(raw, dtype=object).replace("", np.nan)
 
         if console:
             console.print_status("Loaded pre-processed data (HDF5 format).", "success")
@@ -375,7 +381,9 @@ class CacheManager:
             original_text_array=original_text_array,
             datetime_series=datetime_series,
             datetime_is_combined=datetime_is_combined,
-            pagerank_weights=pagerank_weights
+            pagerank_weights=pagerank_weights,
+            journal_series=journal_series,
+            affiliation_series=affiliation_series
         )
 
     @staticmethod
@@ -525,7 +533,7 @@ class CacheManager:
                 W=data['W'],
                 H=data['H'],
                 vocab=list(data['vocab']),
-                text_array=list(data['text_array']),
+                text_array=[],
                 S=data['S'] if 'S' in data else None
             )
 

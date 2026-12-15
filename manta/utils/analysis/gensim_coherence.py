@@ -21,23 +21,7 @@ def _fix_multiprocessing_fork():
         pass
 
 
-def _get_word_cluster_for_doc_cluster(s_matrix: np.ndarray, doc_cluster_idx: int) -> int:
-    """
-    For NMTF: find the best matching word-cluster (H row) for a doc-cluster (W column).
-
-    S matrix structure: S[j, i] = coupling between W column i and H row j
-
-    Args:
-        s_matrix: S matrix (k x k)
-        doc_cluster_idx: Index of the document cluster (W column)
-
-    Returns:
-        Index of the best matching word cluster (H row)
-    """
-    return np.argmax(s_matrix[doc_cluster_idx, :])
-
-
-def _extract_topic_word_scores_with_relevance(
+def extract_relevance_top_words(
     h_matrix: np.ndarray,
     w_matrix: np.ndarray,
     vocabulary: List[str],
@@ -67,37 +51,20 @@ def _extract_topic_word_scores_with_relevance(
 
     n_vocab = h_matrix.shape[1]
 
-    # Calculate overall term frequency (weighted by topic sizes)
+    # Overall term frequency, weighted by topic sizes. For NMTF the word
+    # distribution of document topic i is row i of S @ H, so pair W's column
+    # sums with S @ H; pairing them with H's rows ignores how S links topics.
+    effective_h = np.asarray(s_matrix) @ h_matrix if s_matrix is not None else h_matrix
     topic_weights = w_matrix.sum(axis=0)
-    term_frequency = np.sum(h_matrix * topic_weights.reshape(-1, 1), axis=0)
+    term_frequency = np.sum(effective_h * topic_weights.reshape(-1, 1), axis=0)
     overall_word_prob = term_frequency / (term_frequency.sum() + 1e-10)
 
     topic_word_scores = {}
 
-    if s_matrix is not None:
-        # NMTF mode
-        s_matrix = np.asarray(s_matrix)
-        n_topics = w_matrix.shape[1]
-
-        for topic_idx in range(n_topics):
-            word_cluster_idx = _get_word_cluster_for_doc_cluster(s_matrix, topic_idx)
-            topic_word_vector = h_matrix[word_cluster_idx]
-
-            words = _get_top_words_by_relevance(
-                topic_word_vector, vocabulary, overall_word_prob, lambda_val, top_n
-            )
-            topic_word_scores[f"topic_{topic_idx + 1:02d}"] = words
-    else:
-        # Standard NMF mode
-        n_topics = h_matrix.shape[0]
-
-        for topic_idx in range(n_topics):
-            topic_word_vector = h_matrix[topic_idx]
-            #lambda_val = 0.5
-            words = _get_top_words_by_relevance(
-                topic_word_vector, vocabulary, overall_word_prob, lambda_val, top_n
-            )
-            topic_word_scores[f"topic_{topic_idx + 1:02d}"] = words
+    for topic_idx, topic_word_vector in enumerate(effective_h):
+        topic_word_scores[f"topic_{topic_idx + 1:02d}"] = _get_top_words_by_relevance(
+            topic_word_vector, vocabulary, overall_word_prob, lambda_val, top_n
+        )
 
     return topic_word_scores
 
@@ -139,13 +106,20 @@ def _get_top_words_by_relevance(
     valid_mask = topic_word_vector > 1e-10
     relevance_masked = np.where(valid_mask, relevance, -np.inf)
 
-    top_indices = np.argsort(relevance_masked)[::-1][:top_n]
+    # Walk the full ranking and stop once top_n words are kept. Truncating first
+    # and filtering "##" subwords afterwards could leave a topic with one word,
+    # which Gensim scores c_v = 1.0.
+    ranked_indices = np.argsort(relevance_masked)[::-1]
 
     # Extract words with scores, filtering subwords and handling "/" separator
     word_scores = {}
-    for idx in top_indices:
-        if relevance_masked[idx] > -np.inf and idx < len(vocabulary):
+    for idx in ranked_indices:
+        if len(word_scores) >= top_n or relevance_masked[idx] == -np.inf:
+            break
+        if idx < len(vocabulary):
             word = vocabulary[idx]
+            if not isinstance(word, str):
+                word = " ".join(str(t) for t in word) if isinstance(word, (list, tuple)) else str(word)
             # Skip WordPiece subword tokens (## prefix)
             if word.startswith("##"):
                 continue
@@ -216,6 +190,10 @@ def calculate_gensim_cv_coherence(
         ValueError: If inputs are invalid
     """
     _fix_multiprocessing_fork()
+    # Get console
+    from manta.utils.console import get_console
+    _console = get_console()
+    _console.print_debug("Validate inputs", tag="COHERENCE")
 
     # Validate inputs
     if h_matrix is None or w_matrix is None:
@@ -231,8 +209,9 @@ def calculate_gensim_cv_coherence(
     if s_matrix is not None:
         s_matrix = np.asarray(s_matrix)
 
+    _console.print_debug("Extract topic words with relevance scores", tag="COHERENCE")
     # Extract topic words with relevance scores
-    topic_word_scores = _extract_topic_word_scores_with_relevance(
+    topic_word_scores = extract_relevance_top_words(
         h_matrix=h_matrix,
         w_matrix=w_matrix,
         vocabulary=vocabulary,
@@ -241,6 +220,7 @@ def calculate_gensim_cv_coherence(
         top_n=top_n_words
     )
 
+    _console.print_debug("Tokenize documents", tag="COHERENCE")
     # Tokenize documents
     tokenized_docs = _tokenize_documents(documents)
 
@@ -249,7 +229,18 @@ def calculate_gensim_cv_coherence(
 
     # Create Gensim dictionary from documents
     dictionary = Dictionary(tokenized_docs)
+    vocab_set = set(dictionary.token2id)
+    for name, words in topic_word_scores.items():
+        missing = [w for w in words if w not in vocab_set]
+        print(name, f"{len(missing)}/{len(words)} missing:", missing[:5])
+    _ng = [t for t in dictionary.token2id if "_" in t]
+    print("CORPUS n-gram tokens:", len(_ng), _ng[:10])
+    print("CORPUS vocab size:", len(dictionary.token2id))
+    print("sample doc:", tokenized_docs[0][:20])
 
+
+
+    _console.print_debug("Calculate C_V coherence", tag="COHERENCE")
     # Calculate C_V coherence
     coherence_model = CoherenceModel(
         topics=topics_list,
@@ -260,6 +251,7 @@ def calculate_gensim_cv_coherence(
         processes=processes
     )
 
+    _console.print_debug("Calculate U_mass coherence", tag="COHERENCE")
     coherence_model_umass = CoherenceModel(
         topics=topics_list,
         texts=tokenized_docs,
@@ -269,13 +261,15 @@ def calculate_gensim_cv_coherence(
         processes=processes
     )
 
-
+    _console.print_debug("Get C_v coherence scores for each topic from coherence objects.", tag="COHERENCE")
     c_v_average = coherence_model.get_coherence()
     c_v_per_topic_scores = coherence_model.get_coherence_per_topic()
 
+    _console.print_debug("Get U_mass coherence scores for each topic from coherence objects.", tag="COHERENCE")
     u_mass_average = coherence_model_umass.get_coherence()
     u_mass_per_topic_scores = coherence_model_umass.get_coherence_per_topic()
 
+    _console.print_debug("Build per-topic coherence dictionary", tag="COHERENCE")
     # Build per-topic coherence dictionary
     topic_names = list(topic_word_scores.keys())
     c_v_per_topic = {}

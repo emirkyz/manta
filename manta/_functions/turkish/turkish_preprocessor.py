@@ -3,7 +3,7 @@ import nltk
 import re
 import pandas as pd
 import emoji.core as emoji
-from manta.utils.preprocess.combine_number_suffix import remove_space_between_terms
+# from manta.utils.preprocess.combine_number_suffix import remove_space_between_terms  # number+word merging disabled for now
 
 WHITESPACE_PATTERN = re.compile(r' +')
 XXX_PATTERN = re.compile(r'\b[xX]{2,}\b')
@@ -49,7 +49,7 @@ def process_text(text: str, emoji_map=None) -> str:
             text = emoji.replace_emoji(text, replace='emoji')
 
     metin = str(text)  # Metni string'e çevir
-    secilen_kategoriler = ['Ll', "Nd"]
+    secilen_kategoriler = ['Ll'] #, "Nd"
     metin = TurkishStr(metin).lower()
     zamirler = nltk.corpus.stopwords.words('turkish')
     kategoriler = [unicodedata.category(karakter) for karakter in metin]
@@ -61,11 +61,12 @@ def process_text(text: str, emoji_map=None) -> str:
 
     metin = [i for i in metin.split() if i not in zamirler]
     metin = ' '.join(metin)
-    metin = remove_space_between_terms(metin, r"\d+", "gb", "next")
-    metin = remove_space_between_terms(metin, r"\d+", "tl", "next")
-    metin = remove_space_between_terms(metin, r"\d+", "saniye", "next")
-    metin = remove_space_between_terms(metin, r"\d+", "sn", "next")
-    metin = remove_space_between_terms(metin, r"\d+", "yıldız", "next")
+    # Number+word merging disabled for now (e.g. "24 gb" -> "24gb")
+    # metin = remove_space_between_terms(metin, r"\d+", "gb", "next")
+    # metin = remove_space_between_terms(metin, r"\d+", "tl", "next")
+    # metin = remove_space_between_terms(metin, r"\d+", "saniye", "next")
+    # metin = remove_space_between_terms(metin, r"\d+", "sn", "next")
+    # metin = remove_space_between_terms(metin, r"\d+", "yıldız", "next")
 
     return metin
 

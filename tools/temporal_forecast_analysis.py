@@ -47,17 +47,25 @@ Version: 1.0.0
 
 # Path to your input CSV file (REQUIRED)
 INPUT_FILE = "/Users/emirkarayagiz/Work/radiology-topic-analysis/to_generate_from/heart_failure_with_pagerank_nmtf_bpe_34/heart_failure_with_pagerank_nmtf_bpe_34_temporal_topic_dist_quarter.csv"
-
+INPUT_FILE = "/Users/emirkarayagiz/Work/radiology-topic-analysis/to_generate_from/old/reha hoca year düzeltilmiş_fixed/heart_failure_nmtf_34_temporal_topic_dist_quarter.csv"
 # Output directory (set to None to use same directory as input file)
-OUTPUT_DIR = "forecast_deneme"  # or specify a path like "./output/"
+OUTPUT_DIR = "../citiation_rank/forecast_deneme/forecast_deneme"  # or specify a path like "./output/"
 
 # Forecasting parameters
 FORECAST_PERIODS = 20  # Number of quarters to forecast (20 = 5 years)
 CONFIDENCE_INTERVAL = 0.95  # Confidence level (0.95 = 95%)
 
 # Validation/Backtesting mode
-VALIDATION_MODE = False  # Set to True to test model on last 5 years of known data
+VALIDATION_MODE = True  # Set to True to test model on last 5 years of known data
 VALIDATION_PERIODS = 20  # Number of quarters to hold out for validation (20 = 5 years)
+
+# Two-pass mode: run BOTH validation AND production forecast in one execution
+# - Validation pass: train on all data EXCEPT last VALIDATION_PERIODS quarters,
+#   forecast the held-out window, and compare against actuals (honest accuracy check).
+# - Production pass: train on ALL data, forecast the next FORECAST_PERIODS quarters
+#   into the true future.
+# When True, VALIDATION_MODE setting above is ignored.
+RUN_BOTH = True
 
 # Topic selection (set to None to forecast all topics, or list specific topics)
 # Examples:
@@ -94,6 +102,7 @@ from prophet import Prophet
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 import matplotlib.colors as mcolors
+import matplotlib.lines as mlines
 import seaborn as sns
 
 # Optional: tqdm for progress bars
@@ -231,6 +240,7 @@ def load_configuration():
             self.confidence_interval = CONFIDENCE_INTERVAL
             self.validation_mode = VALIDATION_MODE
             self.validation_periods = VALIDATION_PERIODS
+            self.run_both = RUN_BOTH
             self.topic_subset = TOPIC_SUBSET
             self.seasonality_mode = SEASONALITY_MODE
             self.no_csv = not GENERATE_CSV
@@ -685,7 +695,8 @@ def create_static_plot(
     historical_df: pd.DataFrame,
     forecasts: Dict[str, Tuple[pd.DataFrame, Prophet]],
     output_path: Path,
-    logger: logging.Logger
+    logger: logging.Logger,
+    validation_data: pd.DataFrame = None
 ) -> None:
     """
     Generate static matplotlib visualization.
@@ -736,6 +747,16 @@ def create_static_plot(
             ax.fill_between(forecast_dates, forecast_lower, forecast_upper,
                            color=color, alpha=0.2)
 
+            # Actual values overlay (validation mode only)
+            if validation_data is not None and topic in validation_data.columns:
+                actual_values = validation_data[topic].values
+                n_pts = min(len(forecast_dates), len(actual_values))
+                actual_dates = np.concatenate([[all_dates[n_historical - 1]], forecast_dates[:n_pts]])
+                actual_vals = np.concatenate([[hist_values[-1]], actual_values[:n_pts]])
+                ax.plot(actual_dates, actual_vals,
+                       color=color, linewidth=2, linestyle='-',
+                       marker='o', markersize=4, alpha=0.9)
+
         # Vertical separator
         separator_date = all_dates[n_historical - 1]
         ax.axvline(x=separator_date, color='red', linestyle=':', linewidth=2,
@@ -744,10 +765,23 @@ def create_static_plot(
         # Formatting
         ax.set_xlabel('Quarter', fontsize=12)
         ax.set_ylabel('Topic Weight', fontsize=12)
-        ax.set_title('Temporal Topic Forecast (5 Years)', fontsize=14, fontweight='bold')
+        title = ('Temporal Topic Validation: Actual vs Predicted'
+                 if validation_data is not None
+                 else 'Temporal Topic Forecast (5 Years)')
+        ax.set_title(title, fontsize=14, fontweight='bold')
         ax.grid(alpha=0.3, linestyle='--')
-        ax.legend(bbox_to_anchor=(0.5, -0.08), loc='upper center',
-                 ncol=min(6, n_topics), fontsize=10)
+
+        # Build legend: one entry per topic + style legend if in validation mode
+        handles, labels = ax.get_legend_handles_labels()
+        if validation_data is not None:
+            proxy_actual = mlines.Line2D([], [], color='gray', linewidth=2,
+                                         linestyle='-', marker='o', markersize=4,
+                                         label='— Actual (solid)')
+            proxy_pred = mlines.Line2D([], [], color='gray', linewidth=2,
+                                       linestyle='--', label='-- Predicted (dashed)')
+            handles = handles + [proxy_actual, proxy_pred]
+        ax.legend(handles=handles, bbox_to_anchor=(0.5, -0.08), loc='upper center',
+                 ncol=min(6, len(handles)), fontsize=10)
 
         plt.tight_layout()
 
@@ -787,6 +821,16 @@ def create_static_plot(
             ax.fill_between(forecast_dates, forecast_lower, forecast_upper,
                            color=color, alpha=0.2)
 
+            # Actual values overlay (validation mode only)
+            if validation_data is not None and topic in validation_data.columns:
+                actual_values = validation_data[topic].values
+                n_pts = min(len(forecast_dates), len(actual_values))
+                actual_dates = np.concatenate([[all_dates[n_historical - 1]], forecast_dates[:n_pts]])
+                actual_vals = np.concatenate([[hist_values[-1]], actual_values[:n_pts]])
+                ax.plot(actual_dates, actual_vals,
+                       color=color, linewidth=1.5, linestyle='-',
+                       marker='o', markersize=3, alpha=0.9)
+
             # Separator
             separator_date = all_dates[n_historical - 1]
             ax.axvline(x=separator_date, color='red', linestyle=':', linewidth=1, alpha=0.5)
@@ -822,7 +866,8 @@ def create_individual_topic_plots(
     output_dir: Path,
     base_name: str,
     logger: logging.Logger,
-    validation_mode: bool = False
+    validation_mode: bool = False,
+    validation_data: pd.DataFrame = None
 ) -> List[Path]:
     """
     Generate individual PNG plots for each topic.
@@ -870,17 +915,31 @@ def create_individual_topic_plots(
         # Create figure
         fig, ax = plt.subplots(figsize=(14, 8))
 
+        is_validation = validation_data is not None and topic in validation_data.columns
+
         # Plot historical (solid line)
         ax.plot(hist_dates, hist_values,
                color=color, linewidth=2.5, label='Historical', alpha=0.9)
 
-        # Plot forecast (dashed line)
+        # Plot predicted line (dashed)
+        pred_label = 'Predicted' if is_validation else 'Forecast'
         ax.plot(forecast_dates, forecast_values,
-               color=color, linewidth=2.5, linestyle='--', label='Forecast', alpha=0.9)
+               color=color, linewidth=2.5, linestyle='--', label=pred_label, alpha=0.8)
 
         # Confidence interval (shaded region)
         ax.fill_between(forecast_dates, forecast_lower, forecast_upper,
                        color=color, alpha=0.25, label='95% CI')
+
+        # Actual values overlay (validation mode only)
+        if is_validation:
+            actual_values = validation_data[topic].values
+            n_pts = min(len(forecast_dates), len(actual_values))
+            # Prepend last historical point so the actual line connects to historical
+            actual_dates = np.concatenate([[all_dates[n_historical - 1]], forecast_dates[:n_pts]])
+            actual_vals = np.concatenate([[hist_values[-1]], actual_values[:n_pts]])
+            ax.plot(actual_dates, actual_vals,
+                   color=color, linewidth=2.5, linestyle='-',
+                   marker='o', markersize=5, label='Actual', alpha=0.9)
 
         # Vertical separator
         separator_date = all_dates[n_historical - 1]
@@ -890,7 +949,9 @@ def create_individual_topic_plots(
         # Formatting
         ax.set_xlabel('Quarter', fontsize=12)
         ax.set_ylabel('Topic Weight', fontsize=12)
-        ax.set_title(f'{topic} - Temporal Forecast', fontsize=14, fontweight='bold')
+        title = (f'{topic} - Validation: Actual vs Predicted'
+                 if is_validation else f'{topic} - Temporal Forecast')
+        ax.set_title(title, fontsize=14, fontweight='bold')
         ax.grid(alpha=0.3, linestyle='--')
         ax.legend(loc='best', fontsize=10)
 
@@ -960,10 +1021,17 @@ def create_interactive_html(
             row[f"{topic}_upper"] = float(forecast_df['yhat_upper'].values[i])
 
             # Add actual values if in validation mode
-            if is_validation_mode and i >= n_historical:
-                validation_idx = i - n_historical
-                if validation_idx < len(validation_data):
-                    row[f"{topic}_actual"] = float(validation_data[topic].values[validation_idx])
+            if is_validation_mode and validation_data is not None:
+                if i == n_historical - 1:
+                    # Seed one connecting point at the boundary so the actual
+                    # line joins the historical line without a gap
+                    row[f"{topic}_actual"] = float(forecast_df['yhat'].values[i])
+                elif i >= n_historical:
+                    validation_idx = i - n_historical
+                    if validation_idx < len(validation_data):
+                        row[f"{topic}_actual"] = float(validation_data[topic].values[validation_idx])
+                    else:
+                        row[f"{topic}_actual"] = None
                 else:
                     row[f"{topic}_actual"] = None
             else:
@@ -1486,124 +1554,80 @@ def print_summary_report(
 
 # ==================== MAIN EXECUTION ====================
 
-def main():
-    """Main execution flow."""
-    # Load configuration
-    config = load_configuration()
+def run_forecast_pass(
+    df_for_forecast: pd.DataFrame,
+    validation_data,  # pd.DataFrame | None
+    topic_cols: List[str],
+    n_periods: int,
+    is_validation_pass: bool,
+    config,
+    output_dir: Path,
+    base_name: str,
+    logger: logging.Logger
+) -> List[Path]:
+    """
+    Execute one forecast pass (validation or production) and write all outputs.
 
-    # Setup logging
-    logger = setup_logging(config.verbose)
-    logger.info("Starting temporal topic forecasting...")
+    Args:
+        df_for_forecast: Training data for this pass
+        validation_data: Held-out actuals (only for validation pass; None otherwise)
+        topic_cols: Topic column names to forecast
+        n_periods: Number of quarters to forecast
+        is_validation_pass: True → writes _validation outputs; False → _forecast
+        config: Configuration object
+        output_dir: Directory for output files
+        base_name: Stem of the input filename
+        logger: Logger instance
 
-    # Validate and load input
-    try:
-        input_path = Path(config.input)
-        df = validate_and_load_csv(input_path, logger)
-    except Exception as e:
-        logger.error(f"Failed to load input: {e}")
-        return 1
+    Returns:
+        List of output file paths generated
+    """
+    suffix = "_validation" if is_validation_pass else "_forecast"
 
-    # Determine topics to forecast
-    topic_cols = [col for col in df.columns if col.startswith('Topic ')]
-
-    if config.topic_subset:
-        # topic_subset is now a list of integers
-        topic_cols = [f'Topic {i}' for i in config.topic_subset if f'Topic {i}' in topic_cols]
-        if not topic_cols:
-            logger.error("No valid topics found in TOPIC_SUBSET")
-            return 1
-
-    logger.info(f"Forecasting {len(topic_cols)} topics: {', '.join(topic_cols)}")
-
-    # Handle validation mode
-    validation_data = None
-    validation_metrics = {}
-
-    if config.validation_mode:
-        logger.info(f"\n{'='*60}")
-        logger.info("VALIDATION MODE ENABLED")
-        logger.info(f"{'='*60}")
-        logger.info(f"Using last {config.validation_periods} quarters for validation")
-
-        # Split data
-        n_training = len(df) - config.validation_periods
-        if n_training < 8:
-            logger.error(f"Not enough training data ({n_training} quarters). Need at least 8.")
-            return 1
-
-        training_df = df.iloc[:n_training].copy()
-        validation_df = df.iloc[n_training:].copy()
-
-        logger.info(f"Training data: {training_df['period'].iloc[0]} to {training_df['period'].iloc[-1]} ({n_training} quarters)")
-        logger.info(f"Validation data: {validation_df['period'].iloc[0]} to {validation_df['period'].iloc[-1]} ({len(validation_df)} quarters)")
-
-        # Store validation data for comparison
-        validation_data = validation_df
-
-        # Use training data for forecasting
-        df_for_forecast = training_df
-        n_periods_to_forecast = config.validation_periods
-    else:
-        # Normal forecasting mode
-        df_for_forecast = df
-        n_periods_to_forecast = config.forecast_periods
-
-    # Perform forecasting
+    # Forecast
     try:
         forecasts = forecast_all_topics(
             df=df_for_forecast,
             topic_cols=topic_cols,
-            n_periods=n_periods_to_forecast,
+            n_periods=n_periods,
             seasonality_mode=config.seasonality_mode,
             interval_width=config.confidence_interval,
             verbose=config.verbose,
             logger=logger
         )
-
         if not forecasts:
             logger.error("No topics were successfully forecasted")
-            return 1
-
+            return []
     except Exception as e:
         logger.error(f"Forecasting failed: {e}")
-        return 1
+        return []
 
-    # Calculate validation metrics if in validation mode
-    if config.validation_mode and validation_data is not None:
+    # Validation metrics
+    validation_metrics = {}
+    if is_validation_pass and validation_data is not None:
         logger.info("\nCalculating validation metrics...")
+        n_train = len(df_for_forecast)
         for topic in topic_cols:
             if topic not in forecasts:
                 continue
-
             forecast_df, _ = forecasts[topic]
-            n_training = len(df_for_forecast)
-
-            # Get forecasted values
-            forecast_values = forecast_df['yhat'].values[n_training:]
-
-            # Get actual values
+            forecast_values = forecast_df['yhat'].values[n_train:]
             actual_values = validation_data[topic].values
-
-            # Calculate metrics
             metrics = calculate_validation_metrics(actual_values, forecast_values, topic)
             validation_metrics[topic] = metrics
-
             if not np.isnan(metrics['mae']):
-                logger.info(f"  {topic}: MAE={metrics['mae']:.2f}, RMSE={metrics['rmse']:.2f}, "
-                          f"MAPE={metrics['mape']:.1f}%, R²={metrics['r2']:.3f}")
-
-    # Prepare output directory
-    output_dir = Path(config.output_dir) if config.output_dir else input_path.parent
-    output_dir.mkdir(parents=True, exist_ok=True)
-    base_name = input_path.stem
-
-    output_files = []
+                logger.info(
+                    f"  {topic}: MAE={metrics['mae']:.2f}, RMSE={metrics['rmse']:.2f}, "
+                    f"MAPE={metrics['mape']:.1f}%, R²={metrics['r2']:.3f}"
+                )
 
     # Generate outputs
+    output_files = []
+    val_data_for_plots = validation_data if is_validation_pass else None
+
     try:
-        # CSV output
+        # CSV
         if not config.no_csv:
-            suffix = "_validation" if config.validation_mode else "_forecast"
             csv_path = output_dir / f"{base_name}{suffix}.csv"
             combined_df, lower_df, upper_df = create_combined_dataframe(
                 df_for_forecast, forecasts, len(df_for_forecast)
@@ -1611,67 +1635,173 @@ def main():
             csv_files = save_forecast_csv(combined_df, lower_df, upper_df, csv_path, logger)
             output_files.extend(csv_files)
 
-        # Static plot (combined)
+        # Static combined plot
         if not config.no_plot:
-            suffix = "_validation" if config.validation_mode else "_forecast"
             plot_path = output_dir / f"{base_name}{suffix}.png"
-            create_static_plot(df_for_forecast, forecasts, plot_path, logger)
+            create_static_plot(df_for_forecast, forecasts, plot_path, logger,
+                               validation_data=val_data_for_plots)
             output_files.append(plot_path)
 
         # Individual topic plots
         if not config.no_individual_plots:
             individual_files = create_individual_topic_plots(
                 df_for_forecast, forecasts, output_dir, base_name, logger,
-                validation_mode=config.validation_mode
+                validation_mode=is_validation_pass,
+                validation_data=val_data_for_plots
             )
             output_files.extend(individual_files)
 
         # Interactive HTML
         if not config.no_html:
-            suffix = "_validation" if config.validation_mode else "_forecast"
             html_path = output_dir / f"{base_name}{suffix}.html"
             create_interactive_html(df_for_forecast, forecasts, html_path, logger,
-                                   validation_data if config.validation_mode else None)
+                                    val_data_for_plots)
             output_files.append(html_path)
 
     except Exception as e:
         logger.error(f"Failed to generate outputs: {e}")
-        return 1
+        return output_files
 
-    # Print summary
-    if config.validation_mode:
-        # Print validation metrics summary
+    # Print validation metrics summary
+    if is_validation_pass and validation_data is not None and validation_metrics:
         print(f"\n{'='*60}")
         print("VALIDATION METRICS SUMMARY")
         print(f"{'='*60}")
-        print(f"Training Period: {df_for_forecast['period'].iloc[0]} - {df_for_forecast['period'].iloc[-1]}")
+        print(f"Training Period:   {df_for_forecast['period'].iloc[0]} - {df_for_forecast['period'].iloc[-1]}")
         print(f"Validation Period: {validation_data['period'].iloc[0]} - {validation_data['period'].iloc[-1]}")
         print(f"\nAccuracy Metrics (averaged across {len(validation_metrics)} topics):")
 
-        avg_mae = np.mean([m['mae'] for m in validation_metrics.values() if not np.isnan(m['mae'])])
+        avg_mae  = np.mean([m['mae']  for m in validation_metrics.values() if not np.isnan(m['mae'])])
         avg_rmse = np.mean([m['rmse'] for m in validation_metrics.values() if not np.isnan(m['rmse'])])
         avg_mape = np.mean([m['mape'] for m in validation_metrics.values() if not np.isnan(m['mape'])])
-        avg_r2 = np.mean([m['r2'] for m in validation_metrics.values() if not np.isnan(m['r2'])])
+        avg_r2   = np.mean([m['r2']   for m in validation_metrics.values() if not np.isnan(m['r2'])])
 
         print(f"  Average MAE:  {avg_mae:.2f}")
         print(f"  Average RMSE: {avg_rmse:.2f}")
         print(f"  Average MAPE: {avg_mape:.1f}%")
         print(f"  Average R²:   {avg_r2:.3f}")
 
-        print("\nBest Performing Topics (by R²):")
         sorted_topics = sorted(validation_metrics.items(), key=lambda x: x[1]['r2'], reverse=True)
+        print("\nBest Performing Topics (by R²):")
         for topic, metrics in sorted_topics[:5]:
             if not np.isnan(metrics['r2']):
                 print(f"  {topic}: R²={metrics['r2']:.3f}, MAPE={metrics['mape']:.1f}%")
-
         print("\nWorst Performing Topics (by R²):")
         for topic, metrics in sorted_topics[-5:]:
             if not np.isnan(metrics['r2']):
                 print(f"  {topic}: R²={metrics['r2']:.3f}, MAPE={metrics['mape']:.1f}%")
-
         print(f"{'='*60}\n")
 
-    print_summary_report(forecasts, len(df_for_forecast), n_periods_to_forecast, output_files, logger)
+    print_summary_report(forecasts, len(df_for_forecast), n_periods, output_files, logger)
+    return output_files
+
+
+def main():
+    """Main execution flow."""
+    config = load_configuration()
+    logger = setup_logging(config.verbose)
+    logger.info("Starting temporal topic forecasting...")
+
+    # Load input
+    try:
+        input_path = Path(config.input)
+        df = validate_and_load_csv(input_path, logger)
+    except Exception as e:
+        logger.error(f"Failed to load input: {e}")
+        return 1
+
+    # Determine topics
+    topic_cols = [col for col in df.columns if col.startswith('Topic ')]
+    if config.topic_subset:
+        topic_cols = [f'Topic {i}' for i in config.topic_subset if f'Topic {i}' in topic_cols]
+        if not topic_cols:
+            logger.error("No valid topics found in TOPIC_SUBSET")
+            return 1
+    logger.info(f"Forecasting {len(topic_cols)} topics: {', '.join(topic_cols)}")
+
+    # Prepare output directory
+    output_dir = Path(config.output_dir) if config.output_dir else input_path.parent
+    output_dir.mkdir(parents=True, exist_ok=True)
+    base_name = input_path.stem
+
+    # Build validation split (used by both RUN_BOTH and single validation mode)
+    n_training = len(df) - config.validation_periods
+    if n_training < 8:
+        logger.error(f"Not enough training data ({n_training} quarters). Need at least 8.")
+        return 1
+    training_df   = df.iloc[:n_training].copy()
+    validation_df = df.iloc[n_training:].copy()
+
+    if config.run_both:
+        # ── Pass 1: Validation ───────────────────────────────────────────────
+        logger.info(f"\n{'='*60}")
+        logger.info("PASS 1 OF 2 — VALIDATION (honest out-of-sample accuracy check)")
+        logger.info(f"  Training:   {training_df['period'].iloc[0]} → {training_df['period'].iloc[-1]} ({n_training} quarters)")
+        logger.info(f"  Held-out:   {validation_df['period'].iloc[0]} → {validation_df['period'].iloc[-1]} ({config.validation_periods} quarters)")
+        logger.info(f"{'='*60}")
+
+        run_forecast_pass(
+            df_for_forecast=training_df,
+            validation_data=validation_df,
+            topic_cols=topic_cols,
+            n_periods=config.validation_periods,
+            is_validation_pass=True,
+            config=config,
+            output_dir=output_dir,
+            base_name=base_name,
+            logger=logger
+        )
+
+        # ── Pass 2: Production forecast ──────────────────────────────────────
+        logger.info(f"\n{'='*60}")
+        logger.info("PASS 2 OF 2 — PRODUCTION FORECAST (true future prediction)")
+        logger.info(f"  Training:   {df['period'].iloc[0]} → {df['period'].iloc[-1]} ({len(df)} quarters, all data)")
+        logger.info(f"  Forecast:   next {config.forecast_periods} quarters ({config.forecast_periods // 4} years)")
+        logger.info(f"{'='*60}")
+
+        run_forecast_pass(
+            df_for_forecast=df,
+            validation_data=None,
+            topic_cols=topic_cols,
+            n_periods=config.forecast_periods,
+            is_validation_pass=False,
+            config=config,
+            output_dir=output_dir,
+            base_name=base_name,
+            logger=logger
+        )
+
+    else:
+        # ── Single-pass legacy mode ───────────────────────────────────────────
+        if config.validation_mode:
+            logger.info(f"\n{'='*60}")
+            logger.info("VALIDATION MODE ENABLED")
+            logger.info(f"  Training:   {training_df['period'].iloc[0]} → {training_df['period'].iloc[-1]}")
+            logger.info(f"  Held-out:   {validation_df['period'].iloc[0]} → {validation_df['period'].iloc[-1]}")
+            logger.info(f"{'='*60}")
+            run_forecast_pass(
+                df_for_forecast=training_df,
+                validation_data=validation_df,
+                topic_cols=topic_cols,
+                n_periods=config.validation_periods,
+                is_validation_pass=True,
+                config=config,
+                output_dir=output_dir,
+                base_name=base_name,
+                logger=logger
+            )
+        else:
+            run_forecast_pass(
+                df_for_forecast=df,
+                validation_data=None,
+                topic_cols=topic_cols,
+                n_periods=config.forecast_periods,
+                is_validation_pass=False,
+                config=config,
+                output_dir=output_dir,
+                base_name=base_name,
+                logger=logger
+            )
 
     logger.info("Forecasting completed successfully!")
     return 0
