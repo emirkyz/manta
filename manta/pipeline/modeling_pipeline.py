@@ -40,14 +40,24 @@ class ModelingPipeline:
         table_name = ctx.paths.table_name
         _console.print_status(f"Starting NMF processing ({config.nmf_method.upper()})...", "processing")
 
-        if config.barebones:
-            from ..utils.analysis.gensim_coherence import extract_relevance_top_words
+        if config.nmf_method == "dnmf":
+            from .._functions.nmf.dynamic_nmf import run_dynamic_nmf
+            nmf_output = run_dynamic_nmf(
+                cached_data.tdm, cached_data.datetime_series, int(config.topic_count),
+                config.topic_count if config.window_topic_count is None else config.window_topic_count,
+                config.window_method, config.time_grouping or "year",
+                window_k_candidates=config.window_k_candidates,
+            )
+        else:
             nmf_output = run_nmf(
                 num_of_topics=int(config.topic_count),
                 sparse_matrix=cached_data.tdm,
                 norm_thresh=0.005,
                 nmf_method=config.nmf_method,
             )
+
+        if config.barebones:
+            from ..utils.analysis.gensim_coherence import extract_relevance_top_words
             _console.print_status("Extracting relevance-scored top words (barebones mode)...", "processing")
             relevance_top_words = extract_relevance_top_words(
                 h_matrix=nmf_output["H"],
@@ -66,13 +76,6 @@ class ModelingPipeline:
                     json.dump(coherence_scores, f, indent=4, ensure_ascii=False)
                 _console.print_debug(f"Relevance top words saved to: {coherence_file}", tag="COHERENCE")
             return {}, {}, coherence_scores, nmf_output, None
-
-        nmf_output = run_nmf(
-            num_of_topics=int(config.topic_count),
-            sparse_matrix=cached_data.tdm,
-            norm_thresh=0.005,
-            nmf_method=config.nmf_method,
-        )
 
         _console.print_status("Extracting topics from NMF results...", "processing")
 

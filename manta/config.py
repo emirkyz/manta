@@ -25,7 +25,7 @@ class TopicAnalysisConfig:
 
     # Supported values for configuration options
     SUPPORTED_LANGUAGES = {'EN', 'TR'}
-    SUPPORTED_NMF_METHODS = {'nmf', 'nmtf', 'pnmf'}
+    SUPPORTED_NMF_METHODS = {'nmf', 'nmtf', 'pnmf', 'dnmf'}
     SUPPORTED_TOKENIZER_TYPES = {'bpe', 'wordpiece'}
 
     language: str = 'EN'
@@ -70,6 +70,10 @@ class TopicAnalysisConfig:
     barebones: bool = False  # Skip coherence, silhouette, visualizations, and all disk writes
 
     additional_params: Dict = field(default_factory=dict)
+
+    window_method: str = "nmf"
+    window_topic_count: Optional[int] = None
+    window_k_candidates: Optional[List[int]] = None
 
     def __post_init__(self):
         """Validate configuration after initialization."""
@@ -179,6 +183,9 @@ class TopicAnalysisConfig:
             "datetime_column": self.datetime_column,
             "pagerank_column": self.pagerank_column,
             "time_grouping": self.time_grouping,
+            "window_method": self.window_method,
+            "window_topic_count": self.window_topic_count,
+            "window_k_candidates": self.window_k_candidates,
             "barebones": self.barebones,
         }
 
@@ -357,6 +364,9 @@ def create_config_from_params(
     pagerank_column: Optional[str] = None,
     time_grouping: Optional[str] = None,
     barebones: bool = False,
+    window_method: str = "nmf",
+    window_topic_count: Optional[int] = None,
+    window_k_candidates: Optional[List[int]] = None,
     **kwargs
 ) -> TopicAnalysisConfig:
     """Create a TopicAnalysisConfig from individual parameters."""
@@ -370,6 +380,9 @@ def create_config_from_params(
         topic_count=topic_count,
         words_per_topic=words_per_topic,
         nmf_method=nmf_method,
+        window_method=window_method,
+        window_topic_count=window_topic_count,
+        window_k_candidates=window_k_candidates,
         tokenizer_type=tokenizer_type,
         lemmatize=lemmatize,
         generate_wordclouds=generate_wordclouds,

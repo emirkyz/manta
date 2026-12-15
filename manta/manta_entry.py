@@ -368,6 +368,9 @@ def run_manta_process(
         pagerank_column=options.get("pagerank_column"),
         datetime_column=options.get("datetime_column"),
         time_grouping=options.get("time_grouping"),
+        window_method=options.get("window_method", "nmf"),
+        window_topic_count=options.get("window_topic_count"),
+        window_k_candidates=options.get("window_k_candidates"),
     )
 
     return process_file(
