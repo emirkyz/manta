@@ -21,22 +21,6 @@ def _fix_multiprocessing_fork():
         pass
 
 
-def _get_word_cluster_for_doc_cluster(s_matrix: np.ndarray, doc_cluster_idx: int) -> int:
-    """
-    For NMTF: find the best matching word-cluster (H row) for a doc-cluster (W column).
-
-    S matrix structure: S[j, i] = coupling between W column i and H row j
-
-    Args:
-        s_matrix: S matrix (k x k)
-        doc_cluster_idx: Index of the document cluster (W column)
-
-    Returns:
-        Index of the best matching word cluster (H row)
-    """
-    return np.argmax(s_matrix[doc_cluster_idx, :])
-
-
 def extract_relevance_top_words(
     h_matrix: np.ndarray,
     w_matrix: np.ndarray,
@@ -77,30 +61,10 @@ def extract_relevance_top_words(
 
     topic_word_scores = {}
 
-    if s_matrix is not None:
-        # NMTF mode
-        s_matrix = np.asarray(s_matrix)
-        n_topics = w_matrix.shape[1]
-
-        for topic_idx in range(n_topics):
-            word_cluster_idx = _get_word_cluster_for_doc_cluster(s_matrix, topic_idx)
-            topic_word_vector = h_matrix[word_cluster_idx]
-
-            words = _get_top_words_by_relevance(
-                topic_word_vector, vocabulary, overall_word_prob, lambda_val, top_n
-            )
-            topic_word_scores[f"topic_{topic_idx + 1:02d}"] = words
-    else:
-        # Standard NMF mode
-        n_topics = h_matrix.shape[0]
-
-        for topic_idx in range(n_topics):
-            topic_word_vector = h_matrix[topic_idx]
-            #lambda_val = 0.5
-            words = _get_top_words_by_relevance(
-                topic_word_vector, vocabulary, overall_word_prob, lambda_val, top_n
-            )
-            topic_word_scores[f"topic_{topic_idx + 1:02d}"] = words
+    for topic_idx, topic_word_vector in enumerate(effective_h):
+        topic_word_scores[f"topic_{topic_idx + 1:02d}"] = _get_top_words_by_relevance(
+            topic_word_vector, vocabulary, overall_word_prob, lambda_val, top_n
+        )
 
     return topic_word_scores
 

@@ -304,9 +304,7 @@ def process_file(
             result["H"] = nmf_output["H"]
             result["vocab"] = cached_data.vocab
             if "S" in nmf_output:
-                # NMTF only. Without S the caller cannot pair a document cluster
-                # with its word cluster: W column i corresponds to H row
-                # argmax(S[i, :]), not to row i.
+                # Return raw factors. Topic i uses W[:, i] and (S @ H)[i].
                 result["S"] = nmf_output["S"]
 
     except Exception as e:

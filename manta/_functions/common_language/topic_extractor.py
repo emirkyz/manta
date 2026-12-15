@@ -4,25 +4,6 @@ from ...utils.analysis.distance_two_words import calc_levenstein_distance, calc_
 from ...utils.database.database_manager import DatabaseManager
 
 
-def _get_word_cluster_for_doc_cluster(s_matrix: np.ndarray, doc_cluster_idx: int) -> int:
-    """
-    For a given doc-cluster (W column), find the best matching word-cluster (H row).
-
-    S matrix structure: S[j, i] = coupling between W column i and H row j
-    - Column i corresponds to doc-cluster i (W[:, i])
-    - Row j corresponds to word-cluster j (H[j, :])
-
-    Args:
-        s_matrix: S matrix (k x k) where S[j, i] = coupling between W[:,i] and H[j,:]
-        doc_cluster_idx: Index of the document cluster (W column)
-
-    Returns:
-        Index of the best matching word cluster (H row)
-    """
-    # Find word-cluster (row j) with maximum coupling to this doc-cluster (column i)
-    return np.argmax(s_matrix[doc_cluster_idx, :])
-
-
 def _process_word_token(word_id, tokenizer, vocabulary, emoji_map):
     """
     Process a single word token, handling tokenizer vs sozluk and emoji decoding.
@@ -256,62 +237,33 @@ def topic_extract(H, W, topic_count, tokenizer=None, vocab=None, documents=None,
     document_result = {}
 
     if s_matrix is not None:
-        # NMTF mode: use sequential doc-cluster indices as topics
-        # Map each doc-cluster (W column) to its best word-cluster (H row) via S matrix
-        # S[j, i] = coupling between W column i and H row j
-        if topic_count == -1:
-            topic_count = W.shape[1]
+        # W column i describes the mixture in row i of S @ H.
+        H = s_matrix @ H
 
-        for topic_idx in range(topic_count):
-            # Find best word-cluster (H row j) for this doc-cluster (W column i)
-            word_cluster_idx = _get_word_cluster_for_doc_cluster(s_matrix, topic_idx)
+    if topic_count == -1:
+        topic_count = H.shape[0]
 
-            topic_word_vector = H[word_cluster_idx, :]
-            topic_doc_vector = W[:, topic_idx]
+    for i in range(topic_count):
+        topic_word_vector = H[i, :]
+        topic_doc_vector = W[:, i]
 
-            # Get sorted indices by score (highest first)
-            sorted_word_ids = np.flip(np.argsort(topic_word_vector))
-            sorted_doc_ids = np.flip(np.argsort(topic_doc_vector))
+        # Get sorted indices by score (highest first)
+        sorted_word_ids = np.flip(np.argsort(topic_word_vector))
+        sorted_doc_ids = np.flip(np.argsort(topic_doc_vector))
 
-            # Extract words for this topic
-            word_scores = _extract_topic_words(
-                topic_word_vector, sorted_word_ids, tokenizer, vocab, emoji_map, word_per_topic
+        # Extract words for this topic
+        word_scores = _extract_topic_words(
+            topic_word_vector, sorted_word_ids, tokenizer, vocab, emoji_map, word_per_topic
+        )
+        word_result[f"Topic {i+1:02d}"] = word_scores
+
+        # Extract documents for this topic (optional)
+        if include_documents and original_documents is not None:
+            top_doc_ids = sorted_doc_ids[:10]
+            doc_scores = _extract_topic_documents(
+                topic_doc_vector, top_doc_ids, original_documents, emoji_map
             )
-            word_result[f"Topic {topic_idx+1:02d}"] = word_scores
-
-            # Extract documents for this topic (optional)
-            if include_documents and original_documents is not None:
-                top_doc_ids = sorted_doc_ids[:10]
-                doc_scores = _extract_topic_documents(
-                    topic_doc_vector, top_doc_ids, original_documents, emoji_map
-                )
-                document_result[f"Topic {topic_idx+1}"] = doc_scores
-    else:
-        # Standard NMF mode: iterate sequentially
-        if topic_count == -1:
-            topic_count = H.shape[0]
-
-        for i in range(topic_count):
-            topic_word_vector = H[i, :]
-            topic_doc_vector = W[:, i]
-
-            # Get sorted indices by score (highest first)
-            sorted_word_ids = np.flip(np.argsort(topic_word_vector))
-            sorted_doc_ids = np.flip(np.argsort(topic_doc_vector))
-
-            # Extract words for this topic
-            word_scores = _extract_topic_words(
-                topic_word_vector, sorted_word_ids, tokenizer, vocab, emoji_map, word_per_topic
-            )
-            word_result[f"Topic {i+1:02d}"] = word_scores
-
-            # Extract documents for this topic (optional)
-            if include_documents and original_documents is not None:
-                top_doc_ids = sorted_doc_ids[:10]
-                doc_scores = _extract_topic_documents(
-                    topic_doc_vector, top_doc_ids, original_documents, emoji_map
-                )
-                document_result[f"Topic {i+1}"] = doc_scores
+            document_result[f"Topic {i+1}"] = doc_scores
 
     # Save to database if provided
     if db_config and db_config.topics_db_engine and data_frame_name:
