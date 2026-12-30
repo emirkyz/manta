@@ -106,11 +106,17 @@ Examples:
     
     analyze_parser.add_argument(
         '--nmf-method',
-        choices=['nmf', 'pnmf', 'nmtf'],
+        choices=['nmf', 'pnmf', 'nmtf', 'dnmf'],
         default='nmf',
         help='NMF algorithm variant (default: nmf)'
     )
     
+    analyze_parser.add_argument('--window-method', choices=['nmf', 'pnmf'], default='nmf')
+    analyze_parser.add_argument('--window-topic-count', type=int)
+    analyze_parser.add_argument('--window-k-candidates', type=int, nargs='+', help='Select yearly/window rank by mean top-ten term NPMI')
+    analyze_parser.add_argument('--datetime-column')
+    analyze_parser.add_argument('--time-grouping', choices=['year', 'quarter', 'month', 'week'])
+
     analyze_parser.add_argument(
         '--words-per-topic',
         type=int,
@@ -296,6 +302,11 @@ def build_options(args: argparse.Namespace) -> tuple[dict[str | Any, Any | None]
         "tokenizer_type": args.tokenizer,
         "tokenizer": None,  # Will be initialized in run_standalone_nmf
         "nmf_type": args.nmf_method,
+        "window_method": args.window_method,
+        "window_topic_count": args.window_topic_count,
+        "window_k_candidates": args.window_k_candidates,
+        "datetime_column": args.datetime_column,
+        "time_grouping": args.time_grouping,
         "separator": args.separator,
         "gen_cloud": args.wordclouds,
         "save_excel": args.excel,

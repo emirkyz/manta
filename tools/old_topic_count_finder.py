@@ -125,7 +125,7 @@ def load_and_preprocess_data(
 
     # Perform text processing to get TF-IDF matrix
     console.print_status("Performing text processing and TF-IDF vectorization...", "processing")
-    tdm, vocab, counterized_data, text_array, options = TextPipeline.perform_text_processing(
+    tdm, vocab, counterized_data, text_array, original_text_array, datetime_series, options, journal_series, affiliation_series = TextPipeline.perform_text_processing(
         df, column, options, console
     )
 

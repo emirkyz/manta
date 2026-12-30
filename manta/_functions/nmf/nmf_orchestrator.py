@@ -166,6 +166,12 @@ def run_nmf(num_of_topics: int, sparse_matrix: scipy.sparse.csr.csr_matrix, init
     """
     _console = console or get_console()
     sparse_matrix = sparse_matrix.tocsc()
+    if not np.all(np.isfinite(sparse_matrix.data)):
+        raise ValueError("NMF input matrix must be finite; found NaN or infinite values.")
+    if sparse_matrix.nnz and sparse_matrix.data.min() < 0:
+        raise ValueError(
+            f"NMF input matrix must be nonnegative; minimum value is {sparse_matrix.data.min():.4g}."
+        )
 
     outputs = _nmf_cpu(sparse_matrix,
                     log=True,

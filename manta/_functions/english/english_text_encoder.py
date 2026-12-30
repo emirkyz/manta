@@ -5,7 +5,7 @@ def counterize_english(vocab, data,lemmatize):
     Convert text documents to numerical representation using vocabulary indices.
     
     This function takes preprocessed text documents and converts them to numerical form by mapping
-    each word to its index in the vocabulary. Words not found in the vocabulary are mapped to 0.
+    each word to its index in the vocabulary. Words not found in the vocabulary are dropped.
     The vocabulary should be pre-sorted and consistent with the one used during preprocessing.
     
     Args:
@@ -20,7 +20,7 @@ def counterize_english(vocab, data,lemmatize):
     Returns:
         list: List of lists where each inner list contains integer indices corresponding to words
               in the document. The indices match positions in the vocabulary list. Out-of-vocabulary
-              words are mapped to 0.
+              words are dropped.
 
     Note:
         The input data should already be preprocessed using functions like clean_english_text()
@@ -36,8 +36,9 @@ def counterize_english(vocab, data,lemmatize):
     for document in documents:
         # Split document into words
         words = document.split()
-        # Convert words to indices, use 0 for unknown words (out-of-vocabulary)
-        document_indices = [vocab_to_index.get(word, 0) for word in words]
+        # Convert words to indices and drop out-of-vocabulary words. Mapping
+        # them to 0 counted every unknown word as vocab[0], a real term.
+        document_indices = [vocab_to_index[word] for word in words if word in vocab_to_index]
         numerical_data.append(document_indices)
     
     return numerical_data

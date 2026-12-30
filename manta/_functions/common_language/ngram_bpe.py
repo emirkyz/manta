@@ -11,12 +11,13 @@ Example:
     representing the "good product" n-gram.
 """
 
+import heapq
 import json
 import math
 import os
 import time
 from collections import Counter, defaultdict
-from itertools import chain
+from itertools import chain, pairwise
 from operator import itemgetter
 from typing import Dict, List, Optional, Tuple, TYPE_CHECKING
 
@@ -24,7 +25,7 @@ import numpy as np
 from tqdm import tqdm
 
 if TYPE_CHECKING:
-    from ...utils.console.console_manager import ConsoleManager
+    from ...utils.console.console_manager import ConsoleManager, console_manager
 
 # Try to import numba for JIT compilation (optional dependency)
 try:
@@ -100,6 +101,72 @@ def count_pairs_from_docs_numba(docs_list):
                 idx += 1
 
     return all_pairs
+
+
+class _PairQueue:
+    """Track eligible pairs in original insertion order, including reinsertions."""
+
+    def __init__(self, documents, minimum):
+        self.minimum = minimum
+        counts = Counter(pair for doc in documents for pair in pairwise(doc.tolist()))
+        # Only pairs containing the next fresh ID can gain occurrences.
+        self.counts = {pair: n for pair, n in counts.items() if n >= minimum}
+        del counts
+        self.serial = len(self.counts)
+        self.heap = [(-n, i, pair) for i, (pair, n) in enumerate(self.counts.items())]
+        heapq.heapify(self.heap)
+        self.order = {pair: i for _, i, pair in self.heap}
+
+    def pop(self):
+        while self.heap:
+            negative, position, pair = heapq.heappop(self.heap)
+            if self.order.get(pair) != position:
+                continue
+            count = self.counts.get(pair, 0)
+            if count == -negative:
+                return pair
+            if count >= self.minimum:
+                heapq.heappush(self.heap, (-count, position, pair))
+        return None
+
+    def compact(self):
+        self.heap = [
+            (-self.counts[pair], position, pair)
+            for _, position, pair in self.heap
+            if self.order.get(pair) == position and self.counts.get(pair, 0) >= self.minimum
+        ]
+        heapq.heapify(self.heap)
+
+    def update(self, documents, modified, originals, new_id):
+        counts = self.counts
+        inserted = {}
+        for index in modified:
+            # Preserve the legacy remove/reinsert order even for unchanged pairs
+            # whose entire corpus frequency temporarily falls to zero.
+            for pair in pairwise(originals[index].tolist()):
+                count = counts.get(pair)
+                if count is None:
+                    continue
+                if count == 1:
+                    del counts[pair]
+                    self.order.pop(pair, None)
+                    inserted[pair] = None
+                else:
+                    counts[pair] = count - 1
+            for pair in pairwise(documents[index].tolist()):
+                if pair in counts:
+                    counts[pair] += 1
+                elif new_id in pair or pair in inserted:
+                    self.serial += 1
+                    inserted[pair] = self.serial
+                    counts[pair] = 1
+
+        for pair, position in inserted.items():
+            if counts.get(pair, 0) >= self.minimum:
+                self.order[pair] = position
+                heapq.heappush(self.heap, (-counts[pair], position, pair))
+            else:
+                counts.pop(pair, None)
 
 
 class WordPairBPE:
@@ -218,6 +285,86 @@ class WordPairBPE:
         token_counter = Counter(int(t) for t in all_tokens)
 
         return dict(token_counter), sum(token_counter.values())
+    # TODO: Don't use on reha hoca makale, It was not invented by then
+    def compute_tscore(self, pair: Tuple[int, int], pair_freq: int, total_pairs: int) -> float:
+        """
+        Compute T-Score for a token pair.
+
+        T-Score = (observed - expected) / sqrt(observed)
+
+        Favors frequent pairs - good for finding common collocations.
+        Higher values = stronger association with sufficient evidence.
+
+        Args:
+            pair: (token1_id, token2_id) tuple
+            pair_freq: Frequency of this pair (observed)
+            total_pairs: Total number of pairs in corpus
+
+        Returns:
+            T-Score (higher = stronger association)
+        """
+        if pair_freq <= 0 or total_pairs <= 0:
+            return 0.0
+
+        token1, token2 = pair
+        freq1 = self.token_frequencies.get(int(token1), 1)
+        freq2 = self.token_frequencies.get(int(token2), 1)
+
+        # Expected frequency under independence assumption
+        # E(x,y) = P(x) * P(y) * N = (freq1/N) * (freq2/N) * N = freq1 * freq2 / N
+        expected = (freq1 * freq2) / total_pairs
+
+        # T-Score formula
+        observed = pair_freq
+
+        if observed <= 0:
+            return 0.0
+
+        tscore = (observed - expected) / math.sqrt(observed)
+
+        return tscore
+
+    def compute_llr(self, pair: Tuple[int, int], pair_freq: int, total_pairs: int) -> float:
+        """
+        Log-Likelihood Ratio - robust statistical test for collocation.
+        Higher values = more significant association.
+        """
+        token1, token2 = pair
+        freq1 = self.token_frequencies.get(int(token1), 1)
+        freq2 = self.token_frequencies.get(int(token2), 1)
+
+        # Contingency table values
+        o11 = pair_freq  # x and y together
+        o12 = freq1 - pair_freq  # x without y
+        o21 = freq2 - pair_freq  # y without x
+        o22 = total_pairs - freq1 - freq2 + pair_freq  # neither
+
+        def safe_log(x):
+            return math.log(x) if x > 0 else 0
+
+        # Row and column totals
+        r1 = o11 + o12
+        r2 = o21 + o22
+        c1 = o11 + o21
+        c2 = o12 + o22
+        n = total_pairs
+
+        # Expected values
+        e11 = (r1 * c1) / n if n > 0 else 0
+        e12 = (r1 * c2) / n if n > 0 else 0
+        e21 = (r2 * c1) / n if n > 0 else 0
+        e22 = (r2 * c2) / n if n > 0 else 0
+
+        # LLR calculation
+        llr = 2 * (
+                (o11 * safe_log(o11 / e11) if e11 > 0 and o11 > 0 else 0) +
+                (o12 * safe_log(o12 / e12) if e12 > 0 and o12 > 0 else 0) +
+                (o21 * safe_log(o21 / e21) if e21 > 0 and o21 > 0 else 0) +
+                (o22 * safe_log(o22 / e22) if e22 > 0 and o22 > 0 else 0)
+        )
+
+        return llr
+
 
     def compute_pmi(self, pair: Tuple[int, int], pair_freq: int, total_pairs: int) -> float:
         """
@@ -249,6 +396,7 @@ class WordPairBPE:
         denominator = p_x * p_y
         if denominator > 0 and p_xy > 0:
             pmi = math.log2(p_xy / denominator)
+            #pmi = pmi / (-math.log2(p_xy)) if p_xy > 0 else 0
         else:
             pmi = 0.0
 
@@ -377,12 +525,14 @@ class WordPairBPE:
 
             # Optimized vectorized merge - safer approach without skip mask
             match_positions = np.where(matches)[0]
-            
+
             # Build result array by collecting segments
             result_segments = []
             last_end = 0
 
             for match_pos in match_positions:
+                if match_pos < last_end:  # ← ADD: overlapping match, already merged
+                    continue
                 # Add elements before this match
                 if match_pos > last_end:
                     result_segments.append(doc_array[last_end:match_pos])
@@ -407,7 +557,7 @@ class WordPairBPE:
             counterized_data[doc_idx] = new_doc
 
         return counterized_data, modified_indices
-    
+
     def update_pair_frequencies_incremental(
         self,
         pair_frequencies: dict,
@@ -542,6 +692,7 @@ class WordPairBPE:
         if not pair_frequencies:
             return None
 
+        self.use_pmi = False
         if self.use_pmi:
             # Score by weighted PMI: PMI * log2(freq + 1)
             # This balances association strength with occurrence frequency
@@ -552,6 +703,7 @@ class WordPairBPE:
 
             # Create a generator for pairs that meet the minimum frequency threshold.
             # This is more memory-efficient than creating an intermediate list.
+
             candidate_pairs = (
                 (pair, freq)
                 for pair, freq in pair_frequencies.items()
@@ -562,13 +714,20 @@ class WordPairBPE:
             # Pythonic than a manual loop for finding the maximum item.
             # The key function calculates the weighted PMI score for each candidate pair.
             # The `default=None` argument handles the case where candidate_pairs is empty.
+
             best_pair_item = max(
                 candidate_pairs,
                 key=lambda item: self.compute_pmi(item[0], item[1], total_pairs)
-                * math.log2(item[1] + 1),
+                                 * math.log2(item[1] + 1)
+                #key=lambda item: self.compute_tscore(item[0], item[1], total_pairs)
+                ,
                 default=None,
             )
-            
+            # pmi * log2(freq + 1)
+            # item[1] is freq
+            # (item[1] ** 0.75),
+
+
             # Extract the pair from the result
             best_pair = best_pair_item[0] if best_pair_item else None
 
@@ -582,7 +741,7 @@ class WordPairBPE:
                 return self.max_pair
             else:
                 return None
-                
+
     def merge_word_pairs(
         self, counterized_data: List[List[int]], pair_to_merge: Tuple[int, int], new_id: int
     ) -> List[List[int]]:
@@ -599,7 +758,7 @@ class WordPairBPE:
         """
         word1, word2 = pair_to_merge
         updated_data = []
-        
+
         for document in counterized_data:
             if len(document) < 2:
                 updated_data.append(document[:])
@@ -662,10 +821,8 @@ class WordPairBPE:
         self._console.print_debug(f"Starting optimized n-gram BPE with vocab size: {self.current_vocab_size}", tag="N-GRAM BPE")
         self._console.print_debug(f"Target vocab limit: {self.vocab_limit}", tag="N-GRAM BPE")
         self._console.print_debug(f"Using dtype: {dtype.__name__} for memory efficiency", tag="N-GRAM BPE")
-        if self.use_pmi:
-            self._console.print_debug("Using PMI scoring (helps number-word pairs compete with word-word pairs)", tag="N-GRAM BPE")
-        self._console.print_debug("Using inverted index, vectorized operations, and incremental frequency updates", tag="N-GRAM BPE")
-
+        # The existing optimized path ranks by raw pair frequency.
+        self.use_pmi = False
         # Build inverted index once at start
         self._console.print_debug("Building inverted index...", tag="N-GRAM BPE")
         idx_start = time.time()
@@ -673,20 +830,8 @@ class WordPairBPE:
         timing_stats["inverted_index_time"] = time.time() - idx_start
         self._console.print_debug(f"Inverted index built with {len(self.inverted_index)} unique tokens", tag="N-GRAM BPE")
 
-        # Build token frequencies for PMI scoring
-        if self.use_pmi:
-            self._console.print_debug("Computing token frequencies for PMI scoring...", tag="N-GRAM BPE")
-            pmi_start = time.time()
-            self.token_frequencies, self.total_tokens = self.build_token_frequencies(working_data)
-            pmi_time = time.time() - pmi_start
-            self._console.print_debug(
-                f"Token frequencies computed in {pmi_time:.2f}s (total tokens: {self.total_tokens}, unique: {len(self.token_frequencies)})",
-                tag="N-GRAM BPE"
-            )
-
-        # Build initial frequency table once
         freq_start = time.time()
-        pair_frequencies = self.build_pair_frequency_table_optimized(working_data)
+        queue = _PairQueue(working_data, self.min_pair_frequency)
         timing_stats["initial_freq_time"] = time.time() - freq_start
 
         # Create progress bar with rate display
@@ -699,12 +844,11 @@ class WordPairBPE:
             smoothing=0.3,
             mininterval=0.1,
         )
-
         iteration = 0
         while self.current_vocab_size < self.vocab_limit:
-            # Find most frequent pair from current frequency table
-            most_frequent_pair = self.find_most_frequent_pair(pair_frequencies)
-
+            if iteration and iteration % 250 == 0:
+                queue.compact()
+            most_frequent_pair = queue.pop()
             if most_frequent_pair is None:
                 pbar.close()
                 self._console.print_debug(
@@ -715,7 +859,7 @@ class WordPairBPE:
 
             # Assign new ID to this pair
             new_id = self.current_vocab_size
-            frequency = pair_frequencies[most_frequent_pair]
+            frequency = queue.counts[most_frequent_pair]
             word1, word2 = most_frequent_pair
 
             # Find candidate documents using inverted index (intersection of docs containing word1 and word2)
@@ -804,39 +948,8 @@ class WordPairBPE:
             )
             timing_stats["merge_time"] += time.time() - merge_start
 
-            # Update token frequencies for PMI scoring
-            if self.use_pmi and modified_indices:
-                # Count actual merges by looking at document length changes
-                total_merges = 0
-                for doc_idx in modified_indices:
-                    if doc_idx in old_docs_backup:
-                        old_len = len(old_docs_backup[doc_idx])
-                        new_len = len(working_data[doc_idx])
-                        # Each merge reduces length by 1 (two tokens -> one)
-                        merges_in_doc = old_len - new_len
-                        total_merges += merges_in_doc
-
-                if total_merges > 0:
-                    # Decrease token frequencies for merged tokens
-                    word1, word2 = most_frequent_pair
-                    self.token_frequencies[int(word1)] = max(
-                        0, self.token_frequencies.get(int(word1), 0) - total_merges
-                    )
-                    self.token_frequencies[int(word2)] = max(
-                        0, self.token_frequencies.get(int(word2), 0) - total_merges
-                    )
-                    # Increase frequency for new merged token
-                    self.token_frequencies[int(new_id)] = (
-                        self.token_frequencies.get(int(new_id), 0) + total_merges
-                    )
-                    # Total tokens decreases (two tokens become one for each merge)
-                    self.total_tokens -= total_merges
-
-            # Incrementally update frequency table (only for modified documents)
             freq_update_start = time.time()
-            pair_frequencies = self.update_pair_frequencies_incremental(
-                pair_frequencies, working_data, modified_indices, old_docs_backup
-            )
+            queue.update(working_data, modified_indices, old_docs_backup, new_id)
             timing_stats["freq_update_time"] += time.time() - freq_update_start
 
             # Update vocabulary size

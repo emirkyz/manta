@@ -248,174 +248,120 @@ class DataPipeline:
                 f"Column '{desired_columns}' not found in data. Available columns: {available_columns}"
             )
 
-        # Check for PageRank column to use for TF-IDF weighting
+        # Check for PageRank column to use for TF-IDF weighting (case-insensitive match)
         pagerank_col = options.get("pagerank_column")
-        has_pagerank = pagerank_col and pagerank_col in df.columns
         if pagerank_col and pagerank_col not in df.columns:
+            # Try case-insensitive match (e.g. "pagerank" matches "PageRank")
+            col_map = {c.lower(): c for c in df.columns}
+            actual = col_map.get(pagerank_col.lower())
+            if actual:
+                pagerank_col = actual
+                options["pagerank_column"] = actual
+                _console.print_debug(
+                    f"PageRank column matched case-insensitively: '{actual}'", tag="PAGERANK"
+                )
+        has_pagerank = pagerank_col and pagerank_col in df.columns
+        if options.get("pagerank_column") and not has_pagerank:
             _console.print_warning(
-                f"PageRank column '{pagerank_col}' not found in data. Skipping PageRank weighting.",
+                f"PageRank column '{options['pagerank_column']}' not found in data. Skipping PageRank weighting.",
                 tag="PAGERANK"
             )
             options["pagerank_column"] = None
             has_pagerank = False
 
-        # Check for datetime columns to preserve for temporal analysis
-        common_datetime_cols = [
-            "year",
-            "date",
-            "datetime",
-            "timestamp",
-            "time",
-            "rev_submit_millis_since_epoch",
-            "created_at",
-            "updated_at",
-        ]
-        datetime_col_found = None
-
-        # Check if both 'year' and 'month' columns exist - combine them into MM-YYYY format
-        if "year" in df.columns and "month" in df.columns:
-            _console.print_status(
-                "Combining 'year' and 'month' columns into datetime...", "processing"
-            )
-
-            # Make a copy to avoid SettingWithCopyWarning
-            df = df.copy()
-
-            # Create a helper function to convert month to numeric
-            def convert_month_to_numeric(month_val):
-                """Convert month name or number to numeric (1-12)."""
-                if pd.isna(month_val):
-                    return 1  # Default to January if missing
-
-                # If already numeric, validate and return
-                if isinstance(month_val, (int, float)):
-                    month_num = int(month_val)
-                    return month_num if 1 <= month_num <= 12 else 1
-
-                # Convert string month names to numbers
-                month_str = str(month_val).strip()
-
-                # Check for None values
-                if month_str is None or month_str == "None":
-                    logger.warning(
-                        f"Invalid month value encountered: {month_val}. Defaulting to January."
+        # Resolve metadata columns (journal, affiliation) — passed via additional_params / kwargs
+        metadata_col_keys = [("journal_column", "_journal_column"), ("affiliation_column", "_affiliation_column")]
+        resolved_metadata_cols = []
+        for kwarg_key, resolved_key in metadata_col_keys:
+            col_name = options.get(kwarg_key)
+            if col_name:
+                if col_name in df.columns:
+                    resolved_metadata_cols.append(col_name)
+                    options[resolved_key] = col_name
+                else:
+                    _console.print_warning(
+                        f"Metadata column '{col_name}' not found in data. Skipping.",
+                        tag="METADATA"
                     )
-                    return 1
+                    options[resolved_key] = None
+            else:
+                options[resolved_key] = None
 
-                month_map = {
-                    "jan": 1,
-                    "january": 1,
-                    "feb": 2,
-                    "february": 2,
-                    "mar": 3,
-                    "march": 3,
-                    "apr": 4,
-                    "april": 4,
-                    "may": 5,
-                    "jun": 6,
-                    "june": 6,
-                    "jul": 7,
-                    "july": 7,
-                    "aug": 8,
-                    "august": 8,
-                    "sep": 9,
-                    "sept": 9,
-                    "september": 9,
-                    "oct": 10,
-                    "october": 10,
-                    "nov": 11,
-                    "november": 11,
-                    "dec": 12,
-                    "december": 12,
-                }
+        # Detect datetime column using centralized handler
+        from manta.utils.datetime_handler import DatetimeDetector, DatetimeFormat
 
-                # Try to parse as month name
-                month_lower = month_str.lower()
-                if month_lower in month_map:
-                    return month_map[month_lower]
+        datetime_info = DatetimeDetector.detect(df, user_column=options.get("datetime_column"))
 
-                # Try to parse as number
-                try:
-                    month_num = int(month_str)
-                    return month_num if 1 <= month_num <= 12 else 1
-                except ValueError:
-                    return 1  # Default to January if can't parse
+        if datetime_info is not None:
+            # Handle year+month combination: create synthetic column
+            if datetime_info.format == DatetimeFormat.YEAR_MONTH_COMBINED:
+                _console.print_status(
+                    "Combining 'year' and 'month' columns into datetime...", "processing"
+                )
+                df = df.copy()
+                df["datetime_combined"] = DatetimeDetector.combine_year_month(df)
+                options["datetime_is_combined_year_month"] = True
+                _console.print_status(
+                    "Created combined datetime column from year and month", "info"
+                )
+            else:
+                options["datetime_is_combined_year_month"] = False
 
-            # Apply conversion to month column
-            df["month_numeric"] = df["month"].apply(convert_month_to_numeric)
+            options["datetime_column"] = datetime_info.column_name
+            options["_datetime_info"] = datetime_info
 
-            # Combine year and month into a datetime column (day=1 for proper sorting)
-            df["datetime_combined"] = pd.to_datetime(
-                df["year"].astype(int).astype(str)
-                + "-"
-                + df["month_numeric"].astype(int).astype(str).str.zfill(2)
-                + "-01",
-                format="%Y-%m-%d",
-                errors="coerce",
-            )
-
-            # Store that we combined year and month
-            datetime_col_found = "datetime_combined"
-            options["datetime_column"] = datetime_col_found
-            options["datetime_is_combined_year_month"] = True
-
-            # Select columns to keep (include pagerank if available)
-            cols_to_keep = [desired_columns, "datetime_combined"]
+            cols_to_keep = [desired_columns, datetime_info.column_name]
             if has_pagerank:
                 cols_to_keep.append(pagerank_col)
+            cols_to_keep.extend(resolved_metadata_cols)
             df = df[cols_to_keep]
 
             _console.print_status(
-                f"Created combined datetime column from year and month", "info"
+                f"Datetime column: {datetime_info.column_name} "
+                f"(format: {datetime_info.format.value}, source: {datetime_info.source})",
+                "info"
             )
         else:
-            # Original logic for other datetime columns
-            for col in common_datetime_cols:
-                if col in df.columns:
-                    datetime_col_found = col
-                    break
+            options["datetime_column"] = None
+            options["datetime_is_combined_year_month"] = False
+            options["_datetime_info"] = None
 
-            # Select text column and datetime column if available (include pagerank if available)
-            if datetime_col_found:
-                cols_to_keep = [desired_columns, datetime_col_found]
-                if has_pagerank:
-                    cols_to_keep.append(pagerank_col)
-                df = df[cols_to_keep]
-                options["datetime_column"] = datetime_col_found  # Store for later use in pipeline
-                options["datetime_is_combined_year_month"] = False
-                _console.print_status(f"Preserved datetime column: {datetime_col_found}", "info")
-            else:
-                cols_to_keep = [desired_columns]
-                if has_pagerank:
-                    cols_to_keep.append(pagerank_col)
-                df = df[cols_to_keep]
-                options["datetime_column"] = None
-                options["datetime_is_combined_year_month"] = False
+            cols_to_keep = [desired_columns]
+            if has_pagerank:
+                cols_to_keep.append(pagerank_col)
+            cols_to_keep.extend(resolved_metadata_cols)
+            df = df[cols_to_keep]
 
         # Remove duplicates and null values
+        # Metadata columns (journal, affiliation) are kept in the df for row alignment with W,
+        # but must NOT gate filtering — articles missing a journal value should still be analysed.
+        # Scope both operations to the non-metadata columns only.
+        filter_subset = [c for c in df.columns if c not in resolved_metadata_cols]
+
         initial_count = len(df)
         _console.print_debug(f"Starting with {initial_count} rows", tag="PREPROCESSING")
 
-        # Check for null values before removing
-        null_counts = df.isnull().sum()
-        rows_with_nulls = df.isnull().any(axis=1).sum()
+        # Check for null values before removing (scoped to filter_subset so metadata nulls
+        # don't inflate the reported count of rows that will actually be dropped)
+        null_counts = df[filter_subset].isnull().sum()
+        rows_with_nulls = df[filter_subset].isnull().any(axis=1).sum()
         if rows_with_nulls > 0:
             _console.print_debug(f"Found {rows_with_nulls} rows with null values", tag="NULL CHECK")
             for col, count in null_counts[null_counts > 0].items():
                 _console.print_debug(f"  Column '{col}': {count} null values", tag="NULL CHECK")
 
-        # Remove duplicates
+        # Remove duplicates (metadata columns excluded from the duplicate key)
         before_dedup = len(df)
-        df = df.drop_duplicates()
+        df = df.drop_duplicates(subset=filter_subset)
         after_dedup = len(df)
         duplicates_removed = before_dedup - after_dedup
         if duplicates_removed > 0:
             _console.print_debug(f"Removed {duplicates_removed} duplicate rows", tag="DUPLICATE REMOVAL")
             _console.print_debug(f"  Before: {before_dedup}, After: {after_dedup}", tag="DUPLICATE REMOVAL")
 
-        # Remove null values
+        # Remove null values (metadata columns excluded — missing journal/affiliation is OK)
         before_dropna = len(df)
-        df = df.dropna()
+        df = df.dropna(subset=filter_subset)
         after_dropna = len(df)
         nulls_removed = before_dropna - after_dropna
         if nulls_removed > 0:

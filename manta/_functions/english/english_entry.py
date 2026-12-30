@@ -1,14 +1,14 @@
 import time
-from math import sqrt
 from typing import List, Tuple, Dict, Optional
 
 import numpy as np
 
 from .english_preprocessor import clean_english_text
 from .english_text_encoder import counterize_english
-from .english_vocabulary import create_english_vocab
+from .english_vocabulary import apply_vocab_to_text, create_english_vocab
 from ..._functions.tfidf import tf_idf_english
 from ..common_language.ngram_bpe import WordPairBPE
+from ..common_language.ngram_utils import calculate_auto_ngram_count
 from ..common_language.ngram_wordpiece import WordPieceNGram
 from ...utils.console.console_manager import ConsoleManager, get_console
 
@@ -88,38 +88,12 @@ def filter_pure_numbers_from_vocab(vocab: List[str], counterized_data: List) -> 
     return filtered_vocab, filtered_counterized_data, old_to_new_id, num_filtered
 
 
-def calculate_auto_ngram_count(vocab_size: int, k: float = 0.5) -> int:
-    """
-    Calculate the number of n-grams to discover based on vocabulary size.
-
-    Formula: n_grams = int(sqrt(vocab_size) * k)
-
-    Args:
-        vocab_size: Current vocabulary size before BPE
-        k: Scaling constant (default: 0.5)
-           - k=0.5: Conservative (smaller vocab expansion)
-           - k=1.0: Moderate (sqrt of vocab_size)
-           - k=2.0: Aggressive (larger vocab expansion)
-
-    Returns:
-        int: Number of n-grams to discover
-
-    Examples:
-        vocab_size=10000, k=0.5 -> 50 n-grams
-        vocab_size=10000, k=1.0 -> 100 n-grams
-        vocab_size=50000, k=0.5 -> 112 n-grams
-        vocab_size=50000, k=1.0 -> 224 n-grams
-    """
-    ngram_count = int(sqrt(vocab_size) * k)
-    # Ensure at least some n-grams are discovered
-    return max(ngram_count, 10)
-
-
 def process_english_file(df, desired_columns: str, lemmatize: bool, emoji_map=None,
                         n_gram_discover_count=None, ngram_vocab_limit=10000, min_pair_frequency=2,
                         ngram_algorithm="wordpiece", min_likelihood_score=0.0, pagerank_weights=None,
                         keep_numbers=False, ngram_auto_k=0.5, filter_standalone_numbers=True,
-                        use_pmi=True, console: Optional[ConsoleManager] = None):
+                        use_pmi=True, min_df=None, max_df=None, extra_stopword_languages=None,
+                        custom_stopwords=None, console: Optional[ConsoleManager] = None):
     """
     Process English text data for topic modeling using NMF.
 
@@ -149,6 +123,14 @@ def process_english_file(df, desired_columns: str, lemmatize: bool, emoji_map=No
         use_pmi (bool): If True and keep_numbers is True, use PMI (Pointwise Mutual
                        Information) scoring for BPE instead of raw frequency. This helps
                        number-word pairs compete fairly with more frequent word-word pairs.
+        min_df: Drop terms appearing in fewer documents than this (int = document count,
+                float in (0, 1) = proportion). None keeps every term, as before.
+        max_df: Drop terms appearing in more documents than this, same units as min_df.
+        extra_stopword_languages: NLTK language names whose stopwords to drop alongside
+                English, e.g. ("german", "spanish"), for mostly-English multilingual corpora.
+        custom_stopwords: Corpus-specific terms to drop, e.g. the shared register of
+                academic abstracts ("aim", "method", "finding"), which is otherwise frequent
+                enough to form its own topic.
         console (ConsoleManager, optional): Console manager for output. If None, uses global console.
 
     Returns:
@@ -183,12 +165,33 @@ def process_english_file(df, desired_columns: str, lemmatize: bool, emoji_map=No
     _console.print_debug(f"  Original documents: {original_doc_count}", tag="TEXT PROCESSING")
     _console.print_debug(f"  Non-empty after cleaning: {non_empty_docs}", tag="TEXT PROCESSING")
     _console.print_debug(f"  Empty after cleaning: {empty_docs}", tag="TEXT PROCESSING")
+    non_empty_mask = np.array([bool(t and t.strip()) for t in text_array])
     if empty_docs > 0:
         percent_empty = (empty_docs / original_doc_count * 100) if original_doc_count > 0 else 0
         _console.print_warning(f"{empty_docs} documents ({percent_empty:.1f}%) became empty during text cleaning!", tag="TEXT PROCESSING")
+        text_array = [t for t, keep in zip(text_array, non_empty_mask) if keep]
+        if pagerank_weights is not None:
+            pagerank_weights = pagerank_weights[non_empty_mask]
 
     _console.print_debug(f"Preprocess completed in {time.time() - START_TIME:.2f} seconds", tag="TEXT PROCESSING")
-    vocab, N = create_english_vocab(text_array, desired_columns, lemmatize=lemmatize)
+    vocab, N = create_english_vocab(text_array, desired_columns, lemmatize=lemmatize,
+                                    min_df=min_df, max_df=max_df,
+                                    extra_stopword_languages=extra_stopword_languages,
+                                    custom_stopwords=custom_stopwords)
+    if min_df is not None or max_df is not None or extra_stopword_languages or custom_stopwords:
+        # The encoder maps an unknown token to index 0, a real word, so pruned terms
+        # must leave the documents too or they would all be counted as that word.
+        pre_prune_vocab_size = len(set(word for doc in text_array for word in doc.split()))
+        text_array = apply_vocab_to_text(text_array, vocab)
+        _console.print_debug(
+            f"Vocabulary pruned from {pre_prune_vocab_size} to {len(vocab)} terms "
+            f"(min_df={min_df}, max_df={max_df}, "
+            f"extra stopword languages={list(extra_stopword_languages or ())}, "
+            f"custom stopwords={len(custom_stopwords or ())})",
+            tag="VOCAB PRUNING")
+        if not vocab:
+            raise ValueError(
+                "Vocabulary pruning removed every term; loosen min_df/max_df.")
     counterized_data = counterize_english(vocab=vocab, data=text_array,lemmatize=lemmatize)
 
     # Apply n-gram algorithm if enabled
@@ -297,4 +300,4 @@ def process_english_file(df, desired_columns: str, lemmatize: bool, emoji_map=No
                          lemmatize=lemmatize, pagerank_weights=pagerank_weights)
 
     _console.print_debug(f"TF-IDF shape = {tdm.shape}, words = {tdm.shape[1]}, documents = {tdm.shape[0]}", tag="TF-IDF")
-    return tdm, vocab, counterized_data, text_array, emoji_map
+    return tdm, vocab, counterized_data, text_array, emoji_map, non_empty_mask

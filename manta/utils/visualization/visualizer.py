@@ -8,14 +8,14 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-def create_visualization(nmf_output, sozluk, table_output_dir, table_name, options, result, topic_word_scores, metin_array, topics_db_eng, emoji_map, program_output_dir, output_dir, datetime_series=None, console=None):
+def create_visualization(nmf_output, sozluk, table_output_dir, table_name, options, result, topic_word_scores, metin_array, topics_db_eng, emoji_map, program_output_dir, output_dir, datetime_series=None, journal_series=None, affiliation_series=None, console=None):
     _console = console or get_console()
     # Normalize S matrix if present (for NMTF)
     if "S" in nmf_output and nmf_output["S"] is not None:
         logger.info("Normalizing S matrix for visualizations (L1 column normalization)")
-        # Store both versions in nmf_output
-        nmf_output["S_original"] = nmf_output["S"]
-        nmf_output["S"] = _normalize_s_matrix_columns(nmf_output["S"])
+        # Plot from a local copy. The caller saves nmf_output as the model after
+        # this returns, so replacing its S here would corrupt W @ S @ H on disk.
+        nmf_output = {**nmf_output, "S": _normalize_s_matrix_columns(nmf_output["S"])}
         logger.info("S matrix normalized - visualizations will use normalized version")
 
     # generate topic distribution plot
@@ -128,29 +128,26 @@ def create_visualization(nmf_output, sozluk, table_output_dir, table_name, optio
         from .topic_temporal_dist import gen_temporal_topic_dist
         import pandas as pd
 
-        # Convert to datetime if not already
+        # Convert to datetime if not already (fallback for cached data without pre-conversion)
         if not pd.api.types.is_datetime64_any_dtype(datetime_series):
-            # Detect format based on column name
-            datetime_col = options.get('datetime_column', '')
-            if datetime_col is None:
-                logger.warning("No datetime column specified in options. Using empty string.")
-                datetime_col_name = ''
+            from manta.utils.datetime_handler import DatetimeDetector
+            datetime_info = options.get('_datetime_info')
+            if datetime_info:
+                datetime_series = DatetimeDetector.convert_to_datetime(datetime_series, datetime_info.format)
             else:
-                datetime_col_name = datetime_col.lower()
+                datetime_series = pd.to_datetime(datetime_series, errors='coerce')
 
-            if 'millis' in datetime_col_name or 'epoch' in datetime_col_name:
-                datetime_series = pd.to_datetime(datetime_series, unit='ms')
-            elif 'year' in datetime_col_name and not options.get('datetime_is_combined_year_month', False):
-                datetime_series = pd.to_datetime(datetime_series, format='%Y')
-            else:
-                datetime_series = pd.to_datetime(datetime_series)
-
-        # Determine appropriate time grouping based on datetime type
-        # Use 'month' grouping for combined year/month columns, otherwise use 'year'
-        time_grouping = 'month' if options.get('datetime_is_combined_year_month', False) else 'year'
-
+        # Determine time grouping: user override > auto-suggestion
+        from manta.utils.datetime_handler import DatetimeDetector as _DtDetector
+        user_grouping = options.get('time_grouping')
+        #user_grouping = "year"
+        if user_grouping:
+            time_grouping = user_grouping
+        else:
+            datetime_info = options.get('_datetime_info')
+            time_grouping = _DtDetector.suggest_time_grouping(datetime_info, datetime_series)
+        time_grouping = "quarter"
         try:
-            time_grouping = "quarter"
 
             fig, temporal_df = gen_temporal_topic_dist(
                 W=nmf_output["W"],
@@ -159,9 +156,9 @@ def create_visualization(nmf_output, sozluk, table_output_dir, table_name, optio
                 use_weighted=True,
                 output_dir=table_output_dir,
                 table_name=table_name,
-                time_grouping='quarter',  # Options: 'year', 'month', 'quarter', 'week'
-                plot_type='stacked_area',  # Options: 'stacked_area', 'line', 'heatmap', 'stacked_bar'
-                normalize=False,  # False for count-based, True for percentage-based
+                time_grouping=time_grouping,
+                plot_type='stacked_area',
+                normalize=False,
                 min_score=0.0
             )
 
@@ -172,21 +169,38 @@ def create_visualization(nmf_output, sozluk, table_output_dir, table_name, optio
                 output_dir=table_output_dir,
                 table_name=table_name,
                 use_weighted=True,
-                time_grouping="quarter",  # Options: 'year', 'month', 'quarter', 'week'
-                plot_type='line',  # Options: 'stacked_area', 'line', 'heatmap', 'stacked_bar'
-                normalize=False,  # False for count-based, True for percentage-based
+                time_grouping=time_grouping,
+                plot_type='line',
+                normalize=False,
                 min_score=0.0,
                 use_mm_yyyy_format=options.get('datetime_is_combined_year_month', False)
             )
-            
+
+            options["gen_line_html"] = True  # Set this to True to generate interactive line graph HTML output
             if options.get("gen_line_html",False):
                 from .create_interactive_temporal import generate_temporal_line_graph
                 generate_temporal_line_graph(
                     CSV_PATH=table_output_dir / f"{table_name}_temporal_topic_dist_{time_grouping}.csv",
                     OUTPUT_HTML=table_output_dir / f"{table_name}_temporal_topic_distribution.html"
                 )
-            
-            
+
+            # Normalized temporal distribution (per-article topic weights)
+            from .topic_temporal_dist import gen_normalized_temporal_topic_dist
+            gen_normalized_temporal_topic_dist(
+                temporal_dist=temporal_df,
+                datetime_series=datetime_series,
+                time_grouping=time_grouping,
+                output_dir=table_output_dir,
+                table_name=table_name,
+            )
+
+            if options.get("gen_line_html", False):
+                from .create_interactive_temporal import generate_temporal_line_graph
+                generate_temporal_line_graph(
+                    CSV_PATH=table_output_dir / f"{table_name}_temporal_topic_dist_{time_grouping}_normalized.csv",
+                    OUTPUT_HTML=table_output_dir / f"{table_name}_temporal_topic_distribution_normalized.html"
+                )
+
             _console.print_debug(f"Generated temporal topic distribution visualization", tag="VISUALIZATION")
         except Exception as e:
             _console.print_warning(f"Failed to generate temporal visualization: {e}", tag="VISUALIZATION")
@@ -282,4 +296,26 @@ def create_visualization(nmf_output, sozluk, table_output_dir, table_name, optio
                                     metin_array=metin_array, topics_db_eng=topics_db_eng, table_name=table_name,
                                     emoji_map=emoji_map, base_dir=program_output_dir, output_dir=output_dir)'''
 
-    return topic_dist_img_count if options["gen_topic_distribution"] else None
+    # Generate topic metadata distributions (journal, affiliation)
+    _metadata_returns = {}
+    for _series, _label in [(journal_series, "journal"), (affiliation_series, "affiliation")]:
+        if _series is not None and len(_series) > 0:
+            try:
+                from .topic_metadata_dist import gen_metadata_topic_dist
+                _console.print_status(f"Generating topic {_label} distribution...", "processing")
+                _top_n = options.get(f"{_label}_top_n", 10)
+                _topic_dist = gen_metadata_topic_dist(
+                    W=nmf_output["W"],
+                    series=_series,
+                    label=_label,
+                    output_dir=table_output_dir,
+                    table_name=table_name,
+                    top_n=_top_n,
+                )
+                _metadata_returns[f"topic_top_{_label}s"] = _topic_dist
+                _console.print_debug(f"Generated topic {_label} distribution", tag="VISUALIZATION")
+            except Exception as e:
+                _console.print_warning(f"Failed to generate {_label} distribution: {e}", tag="VISUALIZATION")
+
+    visual_count = topic_dist_img_count if options["gen_topic_distribution"] else None
+    return visual_count, _metadata_returns

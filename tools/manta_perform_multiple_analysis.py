@@ -148,7 +148,7 @@ def load_or_process_data(
         )
 
     # Perform text processing to create TF-IDF matrix
-    tdm, vocab, counterized_data, text_array, options = TextPipeline.perform_text_processing(
+    tdm, vocab, counterized_data, text_array, original_text_array, datetime_series, options, journal_series, affiliation_series = TextPipeline.perform_text_processing(
         df, desired_columns, options, console
     )
 

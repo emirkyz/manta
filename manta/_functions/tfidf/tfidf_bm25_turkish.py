@@ -13,7 +13,7 @@ def bm25_generator(matris: csr_matrix, df: np.ndarray, document_count: int, k1=1
     BM25 formula: BM25(qi,D) = IDF(qi) × (f(qi,D) × (k1 + 1)) / (f(qi,D) + k1 × (1 - b + b × |D|/avgdl))
     
     Args:
-        matris (csr_matrix): Term-document frequency matrix
+        matris (csr_matrix): Document-term count matrix (any sparse format)
         df (np.ndarray): Document frequency for each term
         document_count (int): Total number of documents
         k1 (float): Term frequency saturation parameter (default: 1.2)
@@ -23,47 +23,17 @@ def bm25_generator(matris: csr_matrix, df: np.ndarray, document_count: int, k1=1
         csr_matrix: BM25 score matrix
     """
     
-    # Calculate IDF using existing BM25 IDF function
     idf = idf_bm25(df, document_count)
-    
-    # Calculate document lengths (number of terms per document)
-    doc_lengths = np.asarray(matris.sum(axis=1)).flatten()
-    
-    # Calculate average document length
-    avgdl = np.mean(doc_lengths)
-    
-    # Create BM25 matrix
-    bm25_matrix = matris.copy().astype(np.float64)
-    
-    # Apply BM25 transformation for each document
-    for i in range(document_count):
-        # Get document length for normalization
-        doc_len = doc_lengths[i]
-        
-        # Get start and end indices for this document's data
-        start_idx = bm25_matrix.indptr[i]
-        end_idx = bm25_matrix.indptr[i + 1]
-        
-        if start_idx < end_idx:  # Document has terms
-            # Get term frequencies for this document
-            tf = bm25_matrix.data[start_idx:end_idx]
-            
-            # Get term indices for this document
-            term_indices = bm25_matrix.indices[start_idx:end_idx]
-            
-            # Calculate BM25 scores
-            # BM25 = IDF × (tf × (k1 + 1)) / (tf + k1 × (1 - b + b × doc_len/avgdl))
-            normalization_factor = k1 * (1 - b + b * doc_len / docu)
-            numerator = tf * (k1 + 1)
-            denominator = tf + normalization_factor
-            
-            # Apply IDF weights
-            bm25_scores = idf[term_indices] * (numerator / denominator)
-            
-            # Update the matrix data
-            bm25_matrix.data[start_idx:end_idx] = bm25_scores
-    
-    # Eliminate zeros and return
+
+    # Work row by row on a CSR copy: indptr must index documents, not terms.
+    bm25_matrix = matris.tocsr().astype(np.float64)
+    doc_lengths = np.asarray(bm25_matrix.sum(axis=1)).ravel()
+    avgdl = doc_lengths.mean()
+
+    nnz_per_row = np.diff(bm25_matrix.indptr)
+    norm = np.repeat(k1 * (1 - b + b * doc_lengths / avgdl), nnz_per_row)
+    tf = bm25_matrix.data
+    bm25_matrix.data = idf[bm25_matrix.indices] * tf * (k1 + 1) / (tf + norm)
+
     bm25_matrix.eliminate_zeros()
-    
     return bm25_matrix

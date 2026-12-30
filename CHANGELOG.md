@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-12-13
+
+### Added
+- `journal_column` and `affiliation_column` options for per-topic journal and affiliation distributions, saved as PNG and JSON.
+- English vocabulary pruning: `min_df`, `max_df`, extra stopword languages and custom stopwords.
+- Validation mode with actual vs predicted overlays in temporal forecasting.
+
+### Changed
+- Datetime detection recognizes a bare `year` column and ignores identifier columns (`pmid`, `scopus_id`, `*_key`) when looking for epoch timestamps.
+- Turkish TF-IDF uses a nonnegative IDF. Turkish results will differ from earlier versions.
+- Turkish preprocessing drops digits, and the Turkish BPE vocabulary is capped at 20,000 tokens.
+- Cache format is version 6. Older caches are rejected and rebuilt.
+- `predict_topics` returns `normalized_scores` instead of `l1_scores`.
+
+### Fixed
+- TF-IDF used term presence instead of term counts.
+- BM25 raised `NameError`; the Turkish calculator ignored `use_bm25`.
+- An empty last document or an unused last vocabulary term crashed TF-IDF.
+- Saved NMTF models held a normalized S instead of the fitted one. Regenerate model files saved by earlier versions.
+- NMTF relevance ranking ignored S when computing corpus word frequency.
+- Turkish coherence compared model subwords against whole words when n-gram merging was off.
+- WordPiece `##` subwords could leave a topic with one or two words, inflating coherence; topic-count selection could pick a NaN score.
+- Cached reruns lost day precision on dates and turned missing journals and affiliations into the text "nan".
+- Unknown words were counted as vocabulary index 0 during encoding and prediction.
+- Articles with a missing journal or affiliation were dropped during filtering.
+
 ## [Unreleased] - N-gram Implementation
 
 ### Added

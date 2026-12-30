@@ -43,28 +43,30 @@ def tf_idf_turkish(
         values = [b[1] for b in temporary]
         matris[i, columns] = values
 
-    input_matrix = matris.tocsc(copy=True)
-    input_matrix.data = np.ones_like(input_matrix.data)
-    # df = np.array((df_input_matrix > 0).sum(axis=0)).flatten()
-    df = np.add.reduceat(input_matrix.data, input_matrix.indptr[:-1])
+    # Term counts. TF weighting and BM25 both need the real counts; an earlier
+    # version binarised this matrix and so discarded term frequency.
+    counts = matris.tocsc(copy=True)
+    # Column nnz of the CSC count matrix is the document frequency. Unlike
+    # np.add.reduceat, this is 0 for unused tokens and never indexes past the end.
+    df = np.diff(counts.indptr)
 
-    use_bm25 = False
     if use_bm25:
         # Use BM25 scoring
-        tf_idf = bm25_generator(input_matrix, df, document_counts, k1, b)
+        tf_idf = bm25_generator(counts, df, document_counts, k1, b)
     else:
-        # Use traditional TF-IDF scoring
-        idf = idf_p(df, document_counts)
-        tf_idf = tf_L(input_matrix).multiply(idf).tocsr()
+        # Use traditional TF-IDF scoring. idf_t is positive for every df; the
+        # probabilistic idf_p used before gave common subwords negative weights.
+        # Unused terms have df=0 but no entries; clamp to avoid a divide-by-zero warning.
+        idf = idf_t(np.maximum(df, 1), document_counts)
+        tf_idf = tf_l(counts).multiply(idf).tocsr()
         tf_idf.eliminate_zeros()
 
         # Calculate document lengths for pivoted normalization
     use_pivoted_norm = True
     slope = 0.2
     if use_pivoted_norm and not use_bm25:
-        matris = matris.tocsr()
-        # Calculate document lengths (number of terms in each document)
-        doc_lengths = np.add.reduceat(matris.data, matris.indptr[:-1])
+        # Document lengths (token occurrences per document); 0 for empty documents
+        doc_lengths = np.asarray(counts.sum(axis=1)).ravel()
         avg_doc_length = np.mean(doc_lengths)
 
         if slope != -1:
