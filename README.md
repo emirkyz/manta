@@ -217,6 +217,36 @@ results = run_topic_analysis(
 | `n_grams_to_discover` | int/str | `None` | N-grams to discover via BPE, or `"auto"` |
 | `ngram_auto_k` | float | `0.5` | Scaling constant for auto formula: `sqrt(vocab_size) * k` |
 
+**Vocabulary pruning (English, via kwargs):**
+
+By default every unique token enters the vocabulary and only English stopwords are
+removed. On a corpus that is multilingual, or whose documents share a register (academic
+abstracts, support tickets, product reviews), that leaves terms which are frequent,
+uninformative and mutually correlated — and NMF will spend whole topics on them. These
+four options prune the vocabulary before factorisation. All default to `None`, so
+behaviour is unchanged unless set.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `min_df` | int/float | `None` | Drop terms in fewer documents than this (int = count, float in (0,1) = proportion) |
+| `max_df` | int/float | `None` | Drop terms in more documents than this, same units |
+| `extra_stopword_languages` | list | `None` | NLTK languages to drop alongside English, e.g. `["german", "spanish"]` |
+| `custom_stopwords` | list | `None` | Corpus-specific terms to drop; matched against both the given and stemmed/lemmatized form |
+
+```python
+results = run_topic_analysis(
+    filepath="abstracts.csv",
+    column="abstract",
+    language="EN",
+    topic_count=10,
+    lemmatize=True,
+    min_df=5,               # ignore terms in fewer than 5 documents
+    max_df=0.5,             # ignore terms in over half the corpus
+    extra_stopword_languages=["german", "spanish", "italian"],
+    custom_stopwords=["aim", "method", "finding", "conclusion"],
+)
+```
+
 **Filtering:**
 
 | Parameter | Type | Default | Description |
